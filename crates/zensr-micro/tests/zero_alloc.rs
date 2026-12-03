@@ -1,7 +1,6 @@
 //! Bitwise parity and zero-allocation verification for `zensr-micro` workspaces.
 #![forbid(unsafe_code)]
 
-use std::sync::Mutex;
 use zensr_micro::adopted::{AdoptedModel, ModelWorkspace};
 use zensr_micro::consist::{
     project_chroma_420, project_chroma_420_with_scratch, rgb_to_ycbcr_planes,
@@ -13,9 +12,10 @@ use zensr_micro::guards::{guarded_merge, guarded_merge_with_scratch, GuardConfig
 #[global_allocator]
 static ALLOC: zenbench::HeapProfiler = zenbench::HeapProfiler::system();
 
-/// `HeapPhase` is process-wide; serialize tests in this binary so concurrent
-/// test threads never overlap a zero-allocation measurement window.
-static SERIAL: Mutex<()> = Mutex::new(());
+// Keep heap measurements process-wide so work spawned by the test still
+// counts, while other tests and their harness activity run elsewhere.
+#[path = "../../test-support/test_process.rs"]
+mod test_process;
 
 fn lcg_vec(n: usize, seed: u32, scale: f32, bias: f32) -> Vec<f32> {
     let mut s = seed.max(1);
@@ -61,7 +61,9 @@ fn assert_zero_alloc<R>(label: &str, f: impl FnOnce() -> R) -> R {
 
 #[test]
 fn compact_canon4_workspace_is_bit_exact_and_zero_alloc() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if test_process::run_in_child("compact_canon4_workspace_is_bit_exact_and_zero_alloc") {
+        return;
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../models/adopted/dejpeg_rt24i_canon4");
     let weights =
@@ -116,7 +118,9 @@ fn compact_canon4_workspace_is_bit_exact_and_zero_alloc() {
 
 #[test]
 fn span48_workspace_is_bit_exact_and_zero_alloc() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if test_process::run_in_child("span48_workspace_is_bit_exact_and_zero_alloc") {
+        return;
+    }
     let fc = 48usize;
     let scale = 2usize;
     let s2 = scale * scale;
@@ -146,7 +150,9 @@ fn span48_workspace_is_bit_exact_and_zero_alloc() {
 
 #[test]
 fn guard_scratch_is_bit_exact_and_zero_alloc_including_fallback() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if test_process::run_in_child("guard_scratch_is_bit_exact_and_zero_alloc_including_fallback") {
+        return;
+    }
     let (h, w, s) = (29usize, 31usize, 2usize);
     let lr = lcg_vec(3 * h * w, 606, 0.45, 0.5);
     let sr_init = lcg_vec(3 * h * w * s * s, 707, 0.45, 0.5);
@@ -208,7 +214,11 @@ fn guard_scratch_is_bit_exact_and_zero_alloc_including_fallback() {
 
 #[test]
 fn chroma_scratch_and_inplace_color_planes_are_bit_exact_and_zero_alloc() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if test_process::run_in_child(
+        "chroma_scratch_and_inplace_color_planes_are_bit_exact_and_zero_alloc",
+    ) {
+        return;
+    }
     let (h, w) = (19usize, 27usize);
     let plane = h * w;
     let rgb = lcg_vec(3 * plane, 808, 0.5, 0.5);

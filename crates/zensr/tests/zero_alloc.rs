@@ -2,7 +2,6 @@
 //! `JpegDctBlocks` views, and zero-allocation `RepairWorkspace` execution.
 #![forbid(unsafe_code)]
 
-use std::sync::Mutex;
 use zensr::api::{
     Budget, Consistency, Intent, NotCertified, Outcome, Provenance, RepairWorkspace, Restorer,
     Routing, SkipReason, WorkspaceOutcome,
@@ -16,7 +15,10 @@ use zensr::{AdoptedModel, RestoreError};
 #[global_allocator]
 static ALLOC: zenbench::HeapProfiler = zenbench::HeapProfiler::system();
 
-static SERIAL: Mutex<()> = Mutex::new(());
+// Keep heap measurements process-wide so work spawned by the test still
+// counts, while other tests and their harness activity run elsewhere.
+#[path = "../../test-support/test_process.rs"]
+mod test_process;
 
 fn load_canon4() -> AdoptedModel {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -246,7 +248,6 @@ impl Source for MockJpegSource {
 
 #[test]
 fn jpeg_dct_blocks_and_zigzag_quant_tables_match_contract() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let src = MockJpegSource::new(
         (29, 19),
         11,
@@ -289,7 +290,11 @@ fn jpeg_dct_blocks_and_zigzag_quant_tables_match_contract() {
 
 #[test]
 fn encoded_rgb8_and_strided_writers_preserve_padding_and_match_packed() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if test_process::run_in_child(
+        "encoded_rgb8_and_strided_writers_preserve_padding_and_match_packed",
+    ) {
+        return;
+    }
     let model = load_canon4();
     let restorer = Restorer::new().with_tier(Budget::Realtime, model);
     let mut src = MockJpegSource::new(
@@ -347,7 +352,9 @@ fn encoded_rgb8_and_strided_writers_preserve_padding_and_match_packed() {
 
 #[test]
 fn repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if test_process::run_in_child("repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes") {
+        return;
+    }
     let model = load_canon4();
 
     // Pre-size workspace for up to 96x96; even the FIRST ("cold") frame should allocate 0 bytes!
@@ -619,7 +626,9 @@ fn repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes() {
 #[cfg(feature = "zenpixels")]
 #[test]
 fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if test_process::run_in_child("zenpixels_input_and_output_bridges_are_strided_and_zero_alloc") {
+        return;
+    }
     let (w, h) = (25u32, 19u32);
     let stride = (w as usize * 3) + 12; // multiple of 3 for Rgb<u8> pixel alignment
     let mut raw = vec![0xCCu8; h as usize * stride];
