@@ -28,7 +28,7 @@ zenjpeg = { git = "https://github.com/imazen/zenjpeg", rev = "d566cba713522689c4
 # The default feature set is empty by design — a backend must be named.
 heic = { git = "https://github.com/imazen/heic", rev = "9e7f75617fb1e62e642ee34ee1ac21a5f068ab51", default-features = false, features = ["backend-rust", "std"] }
 zenresize = "0.3.1"
-fast-ssim2 = { version = "0.8.2", features = ["imgref"] }
+fast-ssim2 = { version = "0.9.1", features = ["imgref"] }
 butteraugli = "0.9.3"
 imgref = "1.12.3"
 bytemuck = "1.25.2"
