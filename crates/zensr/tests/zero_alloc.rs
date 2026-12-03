@@ -15,8 +15,10 @@ use zensr::{AdoptedModel, RestoreError};
 #[global_allocator]
 static ALLOC: zenbench::HeapProfiler = zenbench::HeapProfiler::system();
 
-#[path = "../../test-support/heap_isolation.rs"]
-mod heap_isolation;
+// Keep heap measurements process-wide so work spawned by the test still
+// counts, while other tests and their harness activity run elsewhere.
+#[path = "../../test-support/test_process.rs"]
+mod test_process;
 
 fn load_canon4() -> AdoptedModel {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -288,7 +290,7 @@ fn jpeg_dct_blocks_and_zigzag_quant_tables_match_contract() {
 
 #[test]
 fn encoded_rgb8_and_strided_writers_preserve_padding_and_match_packed() {
-    if heap_isolation::run_in_child(
+    if test_process::run_in_child(
         "encoded_rgb8_and_strided_writers_preserve_padding_and_match_packed",
     ) {
         return;
@@ -350,8 +352,7 @@ fn encoded_rgb8_and_strided_writers_preserve_padding_and_match_packed() {
 
 #[test]
 fn repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes() {
-    if heap_isolation::run_in_child("repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes")
-    {
+    if test_process::run_in_child("repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes") {
         return;
     }
     let model = load_canon4();
@@ -625,8 +626,7 @@ fn repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes() {
 #[cfg(feature = "zenpixels")]
 #[test]
 fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
-    if heap_isolation::run_in_child("zenpixels_input_and_output_bridges_are_strided_and_zero_alloc")
-    {
+    if test_process::run_in_child("zenpixels_input_and_output_bridges_are_strided_and_zero_alloc") {
         return;
     }
     let (w, h) = (25u32, 19u32);

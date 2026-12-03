@@ -691,6 +691,10 @@ pub fn spanf_x4(input: &[f32], h: usize, wd: usize, w: &SpanfWeights) -> Vec<f32
     out
 }
 
+#[cfg(all(test, target_arch = "x86_64", feature = "avx512"))]
+#[path = "../../test-support/test_process.rs"]
+mod test_process;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,11 +784,14 @@ mod tests {
     /// FMA lowering, and a lane error in one of them looks entirely plausible
     /// in the output.
     ///
-    /// Disabling is process-wide, so this test both sets and clears the flag and
-    /// must not run beside another that depends on tier selection.
+    /// The override applies process-wide, so run this test in a child process
+    /// to keep other tests on their original dispatch tiers.
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     #[test]
     fn arbitrary_dims_v3_matches_scalar() {
+        if crate::test_process::run_in_child("tests::arbitrary_dims_v3_matches_scalar") {
+            return;
+        }
         let wbuf = lcg(TOTAL_FLOATS, 777, 0.12);
         let w = SpanfWeights::parse(&wbuf).unwrap();
         let disabled = archmage::X64V4xToken::dangerously_disable_token_process_wide(true).is_ok()
@@ -808,8 +815,7 @@ mod tests {
             let input = lcg(3 * h * wd, (h * 131 + wd) as u32, 1.0);
             let a = spanf_x4(&input, h, wd, &w);
             let b = spanf_x4_simd(&input, h, wd, &w);
-            // Collect rather than assert, so the flag is always restored — a
-            // panic here would leave every later test on the scalar tier.
+            // Collect the failure so the flags are restored before reporting it.
             if a.len() != b.len()
                 || a.iter()
                     .zip(&b)

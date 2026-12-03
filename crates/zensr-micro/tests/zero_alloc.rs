@@ -12,8 +12,10 @@ use zensr_micro::guards::{guarded_merge, guarded_merge_with_scratch, GuardConfig
 #[global_allocator]
 static ALLOC: zenbench::HeapProfiler = zenbench::HeapProfiler::system();
 
-#[path = "../../test-support/heap_isolation.rs"]
-mod heap_isolation;
+// Keep heap measurements process-wide so work spawned by the test still
+// counts, while other tests and their harness activity run elsewhere.
+#[path = "../../test-support/test_process.rs"]
+mod test_process;
 
 fn lcg_vec(n: usize, seed: u32, scale: f32, bias: f32) -> Vec<f32> {
     let mut s = seed.max(1);
@@ -59,7 +61,7 @@ fn assert_zero_alloc<R>(label: &str, f: impl FnOnce() -> R) -> R {
 
 #[test]
 fn compact_canon4_workspace_is_bit_exact_and_zero_alloc() {
-    if heap_isolation::run_in_child("compact_canon4_workspace_is_bit_exact_and_zero_alloc") {
+    if test_process::run_in_child("compact_canon4_workspace_is_bit_exact_and_zero_alloc") {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -116,7 +118,7 @@ fn compact_canon4_workspace_is_bit_exact_and_zero_alloc() {
 
 #[test]
 fn span48_workspace_is_bit_exact_and_zero_alloc() {
-    if heap_isolation::run_in_child("span48_workspace_is_bit_exact_and_zero_alloc") {
+    if test_process::run_in_child("span48_workspace_is_bit_exact_and_zero_alloc") {
         return;
     }
     let fc = 48usize;
@@ -148,8 +150,7 @@ fn span48_workspace_is_bit_exact_and_zero_alloc() {
 
 #[test]
 fn guard_scratch_is_bit_exact_and_zero_alloc_including_fallback() {
-    if heap_isolation::run_in_child("guard_scratch_is_bit_exact_and_zero_alloc_including_fallback")
-    {
+    if test_process::run_in_child("guard_scratch_is_bit_exact_and_zero_alloc_including_fallback") {
         return;
     }
     let (h, w, s) = (29usize, 31usize, 2usize);
@@ -213,7 +214,7 @@ fn guard_scratch_is_bit_exact_and_zero_alloc_including_fallback() {
 
 #[test]
 fn chroma_scratch_and_inplace_color_planes_are_bit_exact_and_zero_alloc() {
-    if heap_isolation::run_in_child(
+    if test_process::run_in_child(
         "chroma_scratch_and_inplace_color_planes_are_bit_exact_and_zero_alloc",
     ) {
         return;
