@@ -14,7 +14,7 @@
 use crate::simd::forward_dispatch;
 use crate::{Scratch, SpanfModel};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 /// Receptive-field radius of the whole net (16 chained 3x3 convs).
 pub const HALO: usize = 16;
@@ -90,7 +90,9 @@ pub fn spanf_x4_tiled(
             // paste the core crop (scaled x4) into the shared output
             let (cx, cy) = ((x0 - ex0) * 4, (y0 - ey0) * 4);
             let (cw, ch) = ((x1 - x0) * 4, (y1 - y0) * 4);
-            let mut guard = out.lock().unwrap();
+            // Siblings only write their own cores. A worker panic propagates
+            // through the scope before the owned output can be returned.
+            let mut guard = out.lock().unwrap_or_else(PoisonError::into_inner);
             for c in 0..3 {
                 for y in 0..ch {
                     let src = &tile_out[c * (4 * eh) * (4 * ew) + (cy + y) * (4 * ew) + cx..][..cw];

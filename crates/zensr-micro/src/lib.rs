@@ -876,13 +876,25 @@ mod tests {
         ] {
             let input = lcg(3 * h * wd, (h * 977 + wd) as u32, 1.0);
             let whole = spanf_x4_simd(&input, h, wd, &w);
-            for threads in [1usize, 3] {
-                let tiled = spanf_x4_tiled(&model, &input, h, wd, threads, tile);
-                assert_close_finite(
-                    &tiled,
-                    &whole,
-                    1e-4,
-                    &format!("tiled {h}x{wd} tile{tile} t{threads}"),
+            let single = spanf_x4_tiled(&model, &input, h, wd, 1, tile);
+            let parallel = spanf_x4_tiled(&model, &input, h, wd, 3, tile);
+            assert_close_finite(
+                &single,
+                &whole,
+                1e-4,
+                &format!("tiled {h}x{wd} tile{tile} t1"),
+            );
+            assert_close_finite(
+                &parallel,
+                &whole,
+                1e-4,
+                &format!("tiled {h}x{wd} tile{tile} t3"),
+            );
+            for (i, (&a, &b)) in single.iter().zip(&parallel).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "tiled {h}x{wd} tile{tile} pixel {i}"
                 );
             }
         }

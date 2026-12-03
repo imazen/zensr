@@ -12,7 +12,7 @@ use crate::simd::{
 };
 use crate::{nearest_add, pack_conv1x1, pack_conv3x3, pixel_shuffle_s_strided};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 /// Colorspace the model was trained in. Graph-identical either way; the
 /// caller must feed planes in the matching space (see zensr-zenjpeg).
@@ -287,6 +287,20 @@ fn ensure_len(buf: &mut Vec<f32>, len: usize) -> &mut [f32] {
         buf.resize(len, 0.0);
     }
     &mut buf[..len]
+}
+
+// The caller still owns the destination if it catches an inference panic.
+struct TiledOutput<'a> {
+    pixels: &'a mut [f32],
+    complete: bool,
+}
+
+impl Drop for TiledOutput<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.pixels.fill(0.0);
+        }
+    }
 }
 
 /// Reusable scratch buffers for zero-allocation [`AdoptedModel`] inference.
@@ -763,6 +777,9 @@ impl AdoptedModel {
     ///
     /// When `threads <= 1` and `ws` is already warmed for the chosen tile size,
     /// this method performs zero heap allocations.
+    ///
+    /// If inference unwinds after validation, the destination is cleared to
+    /// zero before control returns to a panic catcher.
     pub fn upscale_tiled_into(
         &self,
         input: &[f32],
@@ -782,11 +799,17 @@ impl AdoptedModel {
         if h == 0 || w == 0 {
             return;
         }
+        let mut output = TiledOutput {
+            pixels: out,
+            complete: false,
+        };
+        let out = &mut *output.pixels;
         let tiles_x = w.div_ceil(tile);
         let tiles_y = h.div_ceil(tile);
         let n_tiles = tiles_x * tiles_y;
         if n_tiles == 1 {
             self.forward_at_with_scratch(input, h, w, out, 0, 0, &mut ws.primary);
+            output.complete = true;
             return;
         }
         let threads = threads.max(1).min(n_tiles);
@@ -859,7 +882,9 @@ impl AdoptedModel {
                     break;
                 }
                 let (x0, y0, ew, eh, cx, cy, cw, ch) = run_tile(idx, sc);
-                let mut guard = out_mu.lock().unwrap();
+                // Each tile owns a disjoint core. If a sibling panics, the
+                // scope joins every worker before the output guard clears it.
+                let mut guard = out_mu.lock().unwrap_or_else(PoisonError::into_inner);
                 for c in 0..3 {
                     for y in 0..ch {
                         let src = &sc.tile_out
@@ -878,6 +903,7 @@ impl AdoptedModel {
                 worker_loop(primary);
             });
         }
+        output.complete = true;
     }
 }
 
@@ -919,6 +945,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn scoped_tile_panic_clears_caller_buffer() {
+        let mut pixels = [17.0; 6];
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut output = TiledOutput {
+                pixels: &mut pixels,
+                complete: false,
+            };
+            let shared = Mutex::new(&mut *output.pixels);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut dest = shared.lock().unwrap();
+                    dest[0] = 42.0;
+                    panic!("unwind during tile copy");
+                });
+            });
+            output.complete = true;
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(pixels.map(f32::to_bits), [0; 6]);
+    }
 
     fn lcg_vec(n: usize, seed: u32, scale: f32) -> Vec<f32> {
         let mut s = seed;
