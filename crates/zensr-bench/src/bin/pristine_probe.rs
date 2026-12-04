@@ -22,7 +22,7 @@
 //! Usage: pristine_probe <imazen26-root> <out-tsv> [per-sub=3] [threads=12]
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use zensr_bench::*;
 use zensr_zenjpeg::{restore_jpeg, RestoreConfig};
@@ -34,13 +34,13 @@ const SCALES: &[usize] = &[1, 2, 3, 4];
 /// Quality the pipeline is then evaluated at.
 const EVAL_Q: u32 = 35;
 
-fn write_ppm(img: &Rgb8Img, p: &PathBuf) {
+fn write_ppm(img: &Rgb8Img, p: &Path) {
     let mut buf = format!("P6\n{} {}\n255\n", img.w, img.h).into_bytes();
     buf.extend_from_slice(&img.px);
     std::fs::write(p, buf).unwrap();
 }
 
-fn enc_turbo(img: &Rgb8Img, q: u32, td: &PathBuf, ss: &str) -> Vec<u8> {
+fn enc_turbo(img: &Rgb8Img, q: u32, td: &Path, ss: &str) -> Vec<u8> {
     let ppm = td.join("p.ppm");
     let jpg = td.join("p.jpg");
     write_ppm(img, &ppm);

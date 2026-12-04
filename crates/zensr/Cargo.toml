@@ -14,7 +14,7 @@ zenpixels = { version = ">=0.2.14, <0.4.0", default-features = false, features =
 zensr-micro = { path = "../zensr-micro", default-features = false }
 
 [dev-dependencies]
-zenbench = { version = "0.1.11", features = ["heap-profiling"] }
+zenbench = { version = "0.1.12", features = ["heap-profiling"] }
 
 [features]
 default = ["chooser"]

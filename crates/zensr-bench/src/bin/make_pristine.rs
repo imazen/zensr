@@ -59,16 +59,6 @@ enum RefKind {
     Jpeg,
 }
 
-impl RefKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NativePng => "native-png",
-            Self::Heic => "heic",
-            Self::Jpeg => "jpeg",
-        }
-    }
-}
-
 fn probe_quality(bytes: &[u8]) -> Option<(String, f32, String)> {
     let p = zenjpeg::detect::probe(bytes).ok()?;
     Some((
@@ -96,7 +86,9 @@ fn scale_for(q: f32, scale_kind: &str) -> usize {
 fn encode_png(img: &zensr_bench::Rgb8Img) -> Option<Vec<u8>> {
     let pix: Vec<rgb::Rgb<u8>> = img
         .px
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|c| rgb::Rgb {
             r: c[0],
             g: c[1],
@@ -203,7 +195,7 @@ fn main() {
         .map(|(dir, f, ddir)| {
             let r = convert_one(dir, f, ddir, min_dim);
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if n % 50 == 0 {
+            if n.is_multiple_of(50) {
                 eprintln!("{n}/{total}");
             }
             r

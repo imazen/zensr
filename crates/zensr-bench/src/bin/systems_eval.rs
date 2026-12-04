@@ -225,7 +225,9 @@ fn main() {
 fn summarize(tsv: &str) {
     use std::collections::BTreeMap;
     // rows: (track, deg, system) -> per-image ssim2 + psnr; lanczos captured for rate
-    let mut per: BTreeMap<(String, String, String), Vec<(f64, f64, f64)>> = BTreeMap::new();
+    type GroupKey = (String, String, String);
+    type MetricTriple = (f64, f64, f64);
+    let mut per: BTreeMap<GroupKey, Vec<MetricTriple>> = BTreeMap::new();
     let mut lanc: BTreeMap<(String, String, String), f64> = BTreeMap::new(); // (track,deg,file)
     for l in tsv.lines().skip(2) {
         let c: Vec<&str> = l.split('\t').collect();

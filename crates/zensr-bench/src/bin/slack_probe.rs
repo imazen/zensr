@@ -86,11 +86,11 @@ fn fdct_luma(y: &[f32], w: usize, h: usize, bx: usize, by: usize) -> [f32; 64] {
         }
     }
     let mut px = [[0.0f32; 8]; 8];
-    for yy in 0..8 {
+    for (yy, row) in px.iter_mut().enumerate() {
         let sy = (by * 8 + yy).min(h - 1);
-        for xx in 0..8 {
+        for (xx, cell) in row.iter_mut().enumerate() {
             let sx = (bx * 8 + xx).min(w - 1);
-            px[yy][xx] = y[sy * w + sx] * 255.0 - 128.0;
+            *cell = y[sy * w + sx] * 255.0 - 128.0;
         }
     }
     let mut tmp = [[0.0f32; 8]; 8];

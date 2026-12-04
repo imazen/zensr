@@ -43,7 +43,9 @@ fn main() {
     let wbytes =
         std::fs::read(wdir.join("spanf_weights.raw")).expect("spanf_weights.raw (just dump)");
     let wbuf: Vec<f32> = wbytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     let model = SpanfModel::new(wbuf).expect("model");

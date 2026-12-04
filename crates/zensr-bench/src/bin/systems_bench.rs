@@ -8,7 +8,9 @@ use zensr_micro::guards::{guarded_merge, GuardConfig};
 fn read_f32_file(p: &str) -> Vec<f32> {
     std::fs::read(p)
         .unwrap()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }

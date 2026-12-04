@@ -29,7 +29,9 @@ fn main() {
     // gt/<sub>__<stem>.png ; variant/<sub>__<stem>__<deg>.png
     let mut tsv = String::from("sub\tstem\tdeg\tvariant\tpsnr\tssim2\tbutter_n3\n");
     // (sub,deg,variant) -> per-stem ssim2 ; plus lanczos reference per (sub,deg,stem)
-    let mut per: BTreeMap<(String, String, String), Vec<(String, f64, f64)>> = BTreeMap::new();
+    type ScoreKey = (String, String, String);
+    type ScoreRow = (String, f64, f64);
+    let mut per: BTreeMap<ScoreKey, Vec<ScoreRow>> = BTreeMap::new();
     for gte in std::fs::read_dir(root.join("gt")).expect("gt dir") {
         let gtp = gte.unwrap().path();
         let full = gtp.file_stem().unwrap().to_string_lossy().to_string();

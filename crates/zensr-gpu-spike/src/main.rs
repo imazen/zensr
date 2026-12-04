@@ -9,6 +9,7 @@
 //! Build: --features cuda | --features wgpu
 
 use cubecl::prelude::*;
+#[cfg(any(feature = "cuda", feature = "wgpu"))]
 use std::time::Instant;
 
 #[cube(launch_unchecked)]
@@ -57,12 +58,13 @@ fn conv3x3_prelu(
     if apply_act == 1 {
         let s = slopes[oc];
         if acc < 0.0 {
-            acc = s * acc;
+            acc *= s;
         }
     }
     out[idx] = acc;
 }
 
+#[cfg(any(feature = "cuda", feature = "wgpu"))]
 fn lcg(n: usize, seed: u32) -> Vec<f32> {
     let mut s = seed;
     (0..n)
@@ -73,6 +75,8 @@ fn lcg(n: usize, seed: u32) -> Vec<f32> {
         .collect()
 }
 
+#[cfg(any(feature = "cuda", feature = "wgpu"))]
+#[allow(clippy::too_many_arguments)]
 fn cpu_ref(
     inp: &[f32],
     wts: &[f32],
@@ -116,6 +120,7 @@ fn cpu_ref(
     out
 }
 
+#[cfg(any(feature = "cuda", feature = "wgpu"))]
 fn run<R: Runtime>(name: &str) {
     let client = R::client(&Default::default());
     // correctness gate vs CPU reference (small case)
@@ -191,7 +196,7 @@ fn run<R: Runtime>(name: &str) {
             let h_a = client.create_from_slice(f32::as_bytes(&vec![0.0f32; nf * plane]));
             let h_b = client.create_from_slice(f32::as_bytes(&vec![0.0f32; nf * plane]));
             let h_out = client.create_from_slice(f32::as_bytes(&vec![0.0f32; 3 * plane]));
-            client.sync();
+            let _ = client.sync();
             let t_up = t0.elapsed().as_secs_f64() * 1e3;
             let launch = |hin: &cubecl::server::Handle,
                           hw_: &cubecl::server::Handle,
@@ -235,7 +240,7 @@ fn run<R: Runtime>(name: &str) {
             }
             let last_in = if nc % 2 == 0 { &h_a } else { &h_b };
             launch(last_in, &h_wl, &h_b3, &h_out, nf, 3, 0);
-            client.sync();
+            let _ = client.sync();
             let t_k = t1.elapsed().as_secs_f64() * 1e3;
             let t2 = Instant::now();
             let _res = client.read_one(h_out.clone()).unwrap();
