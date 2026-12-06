@@ -7,7 +7,7 @@ certifi==2026.10.18
 charset-normalizer==3.4.4
 diffusers==0.38.0
 einops==0.8.2
-filelock==4.2.1
+filelock==4.3.0
 fsspec==2026.6.0
 huggingface-hub==0.22.2
 idna==3.15
