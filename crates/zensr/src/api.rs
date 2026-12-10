@@ -9,6 +9,9 @@
 
 use crate::calibration::*;
 use crate::{Projection, RestoreConfig, RestoreError};
+use how_far::{NoPulse, Pulse, Stop, StopOnly};
+use std::sync::Arc;
+use whereat::{At, ResultAtExt, at};
 
 /// What the caller is optimising for.
 ///
@@ -234,14 +237,14 @@ fn write_planar_to_rgb8_strided(
     height: usize,
     dst: &mut [u8],
     stride_bytes: usize,
-) -> Result<(), RestoreError> {
+) -> Result<(), At<RestoreError>> {
     let row_bytes = width
         .checked_mul(3)
-        .ok_or(RestoreError::UnsupportedPixels("RGB8 row width overflow"))?;
+        .ok_or_else(|| at!(RestoreError::UnsupportedPixels("RGB8 row width overflow")))?;
     if stride_bytes < row_bytes {
-        return Err(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::UnsupportedPixels(
             "RGB8 destination stride smaller than width * 3",
-        ));
+        )));
     }
     let needed = if height == 0 {
         0
@@ -249,14 +252,16 @@ fn write_planar_to_rgb8_strided(
         (height - 1)
             .checked_mul(stride_bytes)
             .and_then(|n| n.checked_add(row_bytes))
-            .ok_or(RestoreError::UnsupportedPixels(
-                "RGB8 destination size overflow",
-            ))?
+            .ok_or_else(|| {
+                at!(RestoreError::UnsupportedPixels(
+                    "RGB8 destination size overflow",
+                ))
+            })?
     };
     if dst.len() < needed {
-        return Err(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::UnsupportedPixels(
             "RGB8 destination buffer too small for dimensions and stride",
-        ));
+        )));
     }
     let plane = width * height;
     let (r_plane, rest) = planes.split_at(plane);
@@ -279,14 +284,16 @@ fn write_planar_to_rgb_f32_strided(
     height: usize,
     dst: &mut [f32],
     stride_floats: usize,
-) -> Result<(), RestoreError> {
-    let row_floats = width.checked_mul(3).ok_or(RestoreError::UnsupportedPixels(
-        "RGB f32 row width overflow",
-    ))?;
+) -> Result<(), At<RestoreError>> {
+    let row_floats = width.checked_mul(3).ok_or_else(|| {
+        at!(RestoreError::UnsupportedPixels(
+            "RGB f32 row width overflow"
+        ))
+    })?;
     if stride_floats < row_floats {
-        return Err(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::UnsupportedPixels(
             "RGB f32 destination stride smaller than width * 3",
-        ));
+        )));
     }
     let needed = if height == 0 {
         0
@@ -294,14 +301,16 @@ fn write_planar_to_rgb_f32_strided(
         (height - 1)
             .checked_mul(stride_floats)
             .and_then(|n| n.checked_add(row_floats))
-            .ok_or(RestoreError::UnsupportedPixels(
-                "RGB f32 destination size overflow",
-            ))?
+            .ok_or_else(|| {
+                at!(RestoreError::UnsupportedPixels(
+                    "RGB f32 destination size overflow",
+                ))
+            })?
     };
     if dst.len() < needed {
-        return Err(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::UnsupportedPixels(
             "RGB f32 destination buffer too small for dimensions and stride",
-        ));
+        )));
     }
     let plane = width * height;
     let (r_plane, rest) = planes.split_at(plane);
@@ -319,54 +328,47 @@ fn write_planar_to_rgb_f32_strided(
 }
 
 #[cfg(feature = "zenpixels")]
-fn write_planar_to_pixel_slice<P>(
+fn write_planar_to_pixel_view(
     planes: &[f32],
     width: usize,
     height: usize,
-    dst: &mut zenpixels::PixelSliceMut<'_, P>,
-) -> Result<(), RestoreError> {
-    if dst.width() as usize != width || dst.rows() as usize != height {
-        return Err(RestoreError::UnsupportedPixels(
-            "destination PixelSliceMut dimensions do not match restored image",
-        ));
+    dst: &mut zenpixels::PixelViewMut<'_>,
+) -> Result<(), At<RestoreError>> {
+    if dst.width() as usize != width || dst.height() as usize != height {
+        return Err(at!(RestoreError::UnsupportedPixels(
+            "destination PixelViewMut dimensions do not match restored image",
+        )));
     }
-    let desc = dst.descriptor();
-    if desc.layout() != zenpixels::ChannelLayout::Rgb {
-        return Err(RestoreError::UnsupportedPixels(
-            "destination PixelSliceMut must use 3-channel Rgb layout",
-        ));
-    }
+    let layout = dst.format().layout();
     let plane = width * height;
     let (r_plane, rest) = planes.split_at(plane);
     let (g_plane, b_plane) = rest.split_at(plane);
-    match desc.channel_type() {
-        zenpixels::ChannelType::U8 => {
-            for y in 0..height {
-                let row = dst.row_mut(y as u32);
-                let p_off = y * width;
-                for x in 0..width {
-                    row[x * 3] = (r_plane[p_off + x] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-                    row[x * 3 + 1] = (g_plane[p_off + x] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-                    row[x * 3 + 2] = (b_plane[p_off + x] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-                }
+    if layout == zenpixels::SampleLayout::RGB8 {
+        for y in 0..height {
+            let row = dst.row_mut(y as u32);
+            let p_off = y * width;
+            for x in 0..width {
+                row[x * 3] = (r_plane[p_off + x] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                row[x * 3 + 1] = (g_plane[p_off + x] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                row[x * 3 + 2] = (b_plane[p_off + x] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
             }
-            Ok(())
         }
-        zenpixels::ChannelType::F32 => {
-            for y in 0..height {
-                let row = dst.row_mut(y as u32);
-                let p_off = y * width;
-                for (x, px_bytes) in row.as_chunks_mut::<12>().0.iter_mut().enumerate() {
-                    px_bytes[0..4].copy_from_slice(&r_plane[p_off + x].to_ne_bytes());
-                    px_bytes[4..8].copy_from_slice(&g_plane[p_off + x].to_ne_bytes());
-                    px_bytes[8..12].copy_from_slice(&b_plane[p_off + x].to_ne_bytes());
-                }
+        Ok(())
+    } else if layout == zenpixels::SampleLayout::RGBF32 {
+        for y in 0..height {
+            let row = dst.row_mut(y as u32);
+            let p_off = y * width;
+            for (x, px_bytes) in row.as_chunks_mut::<12>().0.iter_mut().enumerate() {
+                px_bytes[0..4].copy_from_slice(&r_plane[p_off + x].to_ne_bytes());
+                px_bytes[4..8].copy_from_slice(&g_plane[p_off + x].to_ne_bytes());
+                px_bytes[8..12].copy_from_slice(&b_plane[p_off + x].to_ne_bytes());
             }
-            Ok(())
         }
-        _ => Err(RestoreError::UnsupportedPixels(
-            "destination PixelSliceMut channel type must be U8 or F32",
-        )),
+        Ok(())
+    } else {
+        Err(at!(RestoreError::UnsupportedPixels(
+            "destination PixelViewMut layout must be SampleLayout::RGB8 or SampleLayout::RGBF32",
+        )))
     }
 }
 
@@ -437,8 +439,8 @@ impl<'a> PixelsRef<'a> {
         &self,
         dst: &mut [u8],
         stride_bytes: usize,
-    ) -> Result<(), RestoreError> {
-        write_planar_to_rgb8_strided(self.planes, self.width, self.height, dst, stride_bytes)
+    ) -> Result<(), At<RestoreError>> {
+        write_planar_to_rgb8_strided(self.planes, self.width, self.height, dst, stride_bytes).at()
     }
 
     /// Write interleaved `f32` RGB into caller-owned strided storage (`stride_floats >= width * 3`)
@@ -448,55 +450,52 @@ impl<'a> PixelsRef<'a> {
         &self,
         dst: &mut [f32],
         stride_floats: usize,
-    ) -> Result<(), RestoreError> {
+    ) -> Result<(), At<RestoreError>> {
         write_planar_to_rgb_f32_strided(self.planes, self.width, self.height, dst, stride_floats)
+            .at()
     }
 
-    /// Write interleaved RGB (`U8` or `F32`) directly into a caller-owned
-    /// [`zenpixels::PixelSliceMut`] (typed or type-erased) with zero heap
-    /// allocations, preserving any row-stride padding.
+    /// Write interleaved RGB (`SampleLayout::RGB8` or `SampleLayout::RGBF32`)
+    /// directly into a caller-owned [`zenpixels::PixelViewMut`] (single-slab or
+    /// banded) with zero heap allocations, preserving any row-stride padding.
     #[cfg(feature = "zenpixels")]
-    pub fn write_pixel_slice<P>(
+    pub fn write_pixel_view(
         &self,
-        dst: &mut zenpixels::PixelSliceMut<'_, P>,
-    ) -> Result<(), RestoreError> {
-        write_planar_to_pixel_slice(self.planes, self.width, self.height, dst)
+        dst: &mut zenpixels::PixelViewMut<'_>,
+    ) -> Result<(), At<RestoreError>> {
+        write_planar_to_pixel_view(self.planes, self.width, self.height, dst).at()
     }
 
-    /// Allocate an owned [`zenpixels::PixelBuffer<rgb::Rgb<u8>>`] tagged with
-    /// [`zenpixels::PixelDescriptor::RGB8`] (`TransferFunction::Unknown`, coding RGB).
+    /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
+    /// [`CODING_RGB8`](crate::source::CODING_RGB8) (`ColorSpace::Untagged`, coding RGB).
     #[cfg(feature = "zenpixels")]
-    pub fn to_pixel_buffer_rgb8(
-        &self,
-    ) -> Result<zenpixels::PixelBuffer<rgb::Rgb<u8>>, zenpixels::BufferError> {
-        let mut buf = zenpixels::PixelBuffer::<rgb::Rgb<u8>>::try_new_typed(
+    pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+        let mut buf = zenpixels::PixelBuf::new_raw_zeroed(
             self.width as u32,
             self.height as u32,
-        )
-        .map_err(|e| e.decompose().0)?;
+            crate::source::CODING_RGB8.clone(),
+        )?;
         {
-            let mut slice = buf.as_slice_mut();
-            write_planar_to_pixel_slice(self.planes, self.width, self.height, &mut slice)
-                .expect("freshly allocated Rgb<u8> PixelBuffer matches dimensions");
+            let mut view = buf.as_view_mut();
+            write_planar_to_pixel_view(self.planes, self.width, self.height, &mut view)
+                .expect("freshly allocated RGB8 PixelBuf matches dimensions");
         }
         Ok(buf)
     }
 
-    /// Allocate an owned [`zenpixels::PixelBuffer<rgb::Rgb<f32>>`] tagged with
-    /// [`zenpixels::PixelDescriptor::RGBF32`] (`TransferFunction::Unknown`, coding RGB).
+    /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
+    /// [`CODING_RGBF32`](crate::source::CODING_RGBF32) (`ColorSpace::Untagged`, coding RGB).
     #[cfg(feature = "zenpixels")]
-    pub fn to_pixel_buffer_rgb_f32(
-        &self,
-    ) -> Result<zenpixels::PixelBuffer<rgb::Rgb<f32>>, zenpixels::BufferError> {
-        let mut buf = zenpixels::PixelBuffer::<rgb::Rgb<f32>>::try_new_typed(
+    pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+        let mut buf = zenpixels::PixelBuf::new_raw_zeroed(
             self.width as u32,
             self.height as u32,
-        )
-        .map_err(|e| e.decompose().0)?;
+            crate::source::CODING_RGBF32.clone(),
+        )?;
         {
-            let mut slice = buf.as_slice_mut();
-            write_planar_to_pixel_slice(self.planes, self.width, self.height, &mut slice)
-                .expect("freshly allocated Rgb<f32> PixelBuffer matches dimensions");
+            let mut view = buf.as_view_mut();
+            write_planar_to_pixel_view(self.planes, self.width, self.height, &mut view)
+                .expect("freshly allocated RGBF32 PixelBuf matches dimensions");
         }
         Ok(buf)
     }
@@ -555,8 +554,10 @@ impl Pixels {
         &self,
         dst: &mut [u8],
         stride_bytes: usize,
-    ) -> Result<(), RestoreError> {
-        self.as_pixels_ref().write_rgb8_strided(dst, stride_bytes)
+    ) -> Result<(), At<RestoreError>> {
+        self.as_pixels_ref()
+            .write_rgb8_strided(dst, stride_bytes)
+            .at()
     }
     /// Write interleaved `f32` RGB into caller-owned strided storage (`stride_floats >= width * 3`)
     /// with zero heap allocations.
@@ -564,35 +565,32 @@ impl Pixels {
         &self,
         dst: &mut [f32],
         stride_floats: usize,
-    ) -> Result<(), RestoreError> {
+    ) -> Result<(), At<RestoreError>> {
         self.as_pixels_ref()
             .write_rgb_f32_strided(dst, stride_floats)
+            .at()
     }
-    /// Write interleaved RGB (`U8` or `F32`) directly into a caller-owned
-    /// [`zenpixels::PixelSliceMut`] (typed or type-erased) with zero heap
+    /// Write interleaved RGB (`SampleLayout::RGB8` or `SampleLayout::RGBF32`)
+    /// directly into a caller-owned [`zenpixels::PixelViewMut`] with zero heap
     /// allocations, preserving any row-stride padding.
     #[cfg(feature = "zenpixels")]
-    pub fn write_pixel_slice<P>(
+    pub fn write_pixel_view(
         &self,
-        dst: &mut zenpixels::PixelSliceMut<'_, P>,
-    ) -> Result<(), RestoreError> {
-        self.as_pixels_ref().write_pixel_slice(dst)
+        dst: &mut zenpixels::PixelViewMut<'_>,
+    ) -> Result<(), At<RestoreError>> {
+        self.as_pixels_ref().write_pixel_view(dst).at()
     }
-    /// Allocate an owned [`zenpixels::PixelBuffer<rgb::Rgb<u8>>`] tagged with
-    /// [`zenpixels::PixelDescriptor::RGB8`] (`TransferFunction::Unknown`, coding RGB).
+    /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
+    /// [`CODING_RGB8`](crate::source::CODING_RGB8) (`ColorSpace::Untagged`, coding RGB).
     #[cfg(feature = "zenpixels")]
-    pub fn to_pixel_buffer_rgb8(
-        &self,
-    ) -> Result<zenpixels::PixelBuffer<rgb::Rgb<u8>>, zenpixels::BufferError> {
-        self.as_pixels_ref().to_pixel_buffer_rgb8()
+    pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+        self.as_pixels_ref().to_pixel_buf_rgb8()
     }
-    /// Allocate an owned [`zenpixels::PixelBuffer<rgb::Rgb<f32>>`] tagged with
-    /// [`zenpixels::PixelDescriptor::RGBF32`] (`TransferFunction::Unknown`, coding RGB).
+    /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
+    /// [`CODING_RGBF32`](crate::source::CODING_RGBF32) (`ColorSpace::Untagged`, coding RGB).
     #[cfg(feature = "zenpixels")]
-    pub fn to_pixel_buffer_rgb_f32(
-        &self,
-    ) -> Result<zenpixels::PixelBuffer<rgb::Rgb<f32>>, zenpixels::BufferError> {
-        self.as_pixels_ref().to_pixel_buffer_rgb_f32()
+    pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+        self.as_pixels_ref().to_pixel_buf_rgb_f32()
     }
 }
 
@@ -616,7 +614,10 @@ pub(crate) enum Content {
     Photographic,
 }
 
-fn classify_coefficients_view(coeffs: &crate::source::CoefficientsView<'_>) -> Option<Content> {
+fn classify_coefficients_view_at(
+    coeffs: &crate::source::CoefficientsView<'_>,
+    threshold: f32,
+) -> Option<Content> {
     let luma = coeffs.first()?;
     let nblocks = luma.coeffs.len() / 64;
     if nblocks == 0 {
@@ -628,49 +629,73 @@ fn classify_coefficients_view(coeffs: &crate::source::CoefficientsView<'_>) -> O
         .iter()
         .filter(|b| b[1..].iter().all(|&c| c == 0))
         .count();
-    Some(
-        if zero_ac as f32 / nblocks as f32 >= GRAPHIC_ZERO_AC_THRESHOLD {
-            Content::Graphic
-        } else {
-            Content::Photographic
-        },
-    )
+    Some(if zero_ac as f32 / nblocks as f32 >= threshold {
+        Content::Graphic
+    } else {
+        Content::Photographic
+    })
 }
 
 /// [`estimate_gain`] with an optional content class. `None` reproduces the
 /// quality-only estimate exactly.
 pub(crate) fn estimate_gain_for(probe: &crate::source::JpegInfo, content: Option<Content>) -> f32 {
+    estimate_gain_with_curves(
+        probe,
+        content,
+        [
+            G420,
+            GRAPHIC420,
+            PHOTO420,
+            G444,
+            GRAPHIC444,
+            PHOTO444,
+            DIST420,
+            GRAPHIC_DIST420,
+            PHOTO_DIST420,
+            DIST444,
+            GRAPHIC_DIST444,
+            PHOTO_DIST444,
+            AQ_OFF_DELTA_420,
+            AQ_OFF_DELTA_444,
+        ],
+    )
+}
+
+pub(crate) fn estimate_gain_with_curves(
+    probe: &crate::source::JpegInfo,
+    content: Option<Content>,
+    curves: [&[(f32, f32)]; 14],
+) -> f32 {
     let full = crate::chroma_full_of(probe) == Some(true);
     let scale = probe.quality.scale.as_str();
     if scale == "ButteraugliDistance" {
-        // The AQ term is zero without a verified record (record.rs).
-        return gain_at_distance(full, probe.quality.value, content)
-            + crate::record::aq_off_gain_delta(probe);
+        let idx = match (content, full) {
+            (None, false) => 6,
+            (Some(Content::Graphic), false) => 7,
+            (Some(Content::Photographic), false) => 8,
+            (None, true) => 9,
+            (Some(Content::Graphic), true) => 10,
+            (Some(Content::Photographic), true) => 11,
+        };
+        let aq_delta = if probe.jpegli_aq_off {
+            lerp(curves[if full { 13 } else { 12 }], probe.quality.value)
+        } else {
+            0.0
+        };
+        return lerp(curves[idx], probe.quality.value) + aq_delta;
     }
     if scale != "IjgQuality" && scale != "MozjpegQuality" {
-        // An uncalibrated scale is not an IJG quality dial.
         return 0.0;
     }
-    let q = probe.quality.value;
-    match content {
-        None => gain_at(full, q),
-        Some(Content::Graphic) => lerp(if full { GRAPHIC444 } else { GRAPHIC420 }, q),
-        Some(Content::Photographic) => lerp(if full { PHOTO444 } else { PHOTO420 }, q),
-    }
-}
-
-/// Gain curve for distance-quantised encoders, separated from probing so it can
-/// be tested at exact distances.
-fn gain_at_distance(full: bool, d: f32, content: Option<Content>) -> f32 {
-    let pts = match (content, full) {
-        (Some(Content::Graphic), false) => GRAPHIC_DIST420,
-        (Some(Content::Graphic), true) => GRAPHIC_DIST444,
-        (Some(Content::Photographic), false) => PHOTO_DIST420,
-        (Some(Content::Photographic), true) => PHOTO_DIST444,
-        (None, false) => DIST420,
-        (None, true) => DIST444,
+    let idx = match (content, full) {
+        (None, false) => 0,
+        (Some(Content::Graphic), false) => 1,
+        (Some(Content::Photographic), false) => 2,
+        (None, true) => 3,
+        (Some(Content::Graphic), true) => 4,
+        (Some(Content::Photographic), true) => 5,
     };
-    lerp(pts, d)
+    lerp(curves[idx], probe.quality.value)
 }
 
 /// Linear interpolation over an ascending table, clamped at both ends.
@@ -686,17 +711,6 @@ pub(crate) fn lerp(pts: &[(f32, f32)], x: f32) -> f32 {
         }
     }
     pts[pts.len() - 1].1
-}
-
-/// The gain curve itself, separated from probing so it can be tested at exact
-/// qualities.
-///
-/// Going through a real encode to reach it does not test this: the probe
-/// recovers a quality a point or two off what the encoder was asked for, and
-/// that slack is indistinguishable from a mistyped anchor. Both are worth
-/// testing — this is the half that says what the calibration claims.
-fn gain_at(full: bool, q: f32) -> f32 {
-    lerp(if full { G444 } else { G420 }, q)
 }
 
 /// When to spend cycles on restoration.
@@ -778,6 +792,9 @@ impl Options {
 pub struct Restorer {
     realtime: Option<zensr_micro::adopted::AdoptedModel>,
     quality: Option<zensr_micro::adopted::AdoptedModel>,
+    realtime_policy: Option<Arc<crate::model_file::RuntimePolicy>>,
+    quality_policy: Option<Arc<crate::model_file::RuntimePolicy>>,
+    default_budget: Budget,
 }
 
 impl Restorer {
@@ -787,6 +804,9 @@ impl Restorer {
         Self {
             realtime: None,
             quality: None,
+            realtime_policy: None,
+            quality_policy: None,
+            default_budget: Budget::Realtime,
         }
     }
 
@@ -795,16 +815,43 @@ impl Restorer {
     #[must_use]
     pub fn with_tier(mut self, tier: Budget, model: zensr_micro::adopted::AdoptedModel) -> Self {
         match tier {
-            Budget::Realtime => self.realtime = Some(model),
-            Budget::Quality => self.quality = Some(model),
+            Budget::Realtime => {
+                self.realtime = Some(model);
+                self.realtime_policy = None;
+            }
+            Budget::Quality => {
+                self.quality = Some(model);
+                self.quality_policy = None;
+            }
         }
         self
+    }
+
+    pub(crate) fn from_bundle(
+        model: zensr_micro::adopted::AdoptedModel,
+        budget: Budget,
+        policy: Arc<crate::model_file::RuntimePolicy>,
+    ) -> Self {
+        let mut restorer = Self::new().with_tier(budget, model);
+        match budget {
+            Budget::Realtime => restorer.realtime_policy = Some(policy),
+            Budget::Quality => restorer.quality_policy = Some(policy),
+        }
+        restorer.default_budget = budget;
+        restorer
     }
 
     fn tier(&self, b: Budget) -> Option<&zensr_micro::adopted::AdoptedModel> {
         match b {
             Budget::Realtime => self.realtime.as_ref(),
             Budget::Quality => self.quality.as_ref(),
+        }
+    }
+
+    fn policy(&self, b: Budget) -> Option<&crate::model_file::RuntimePolicy> {
+        match b {
+            Budget::Realtime => self.realtime_policy.as_deref(),
+            Budget::Quality => self.quality_policy.as_deref(),
         }
     }
 
@@ -816,11 +863,12 @@ impl Restorer {
             source,
             intent: Intent::Fidelity,
             provenance: Provenance::Unknown,
-            budget: Budget::Realtime,
+            budget: self.default_budget,
             routing: None,
             require_consistency: false,
             threads: 0,
             workspace: None,
+            cancel: Cancel::Pulse(&NoPulse),
         }
     }
 }
@@ -977,6 +1025,12 @@ enum OutcomeKind {
     Restored(Consistency),
 }
 
+#[derive(Clone, Copy)]
+enum Cancel<'a> {
+    Pulse(&'a dyn Pulse),
+    Stop(&'a dyn Stop),
+}
+
 /// A pending restoration request.
 pub struct Request<'a> {
     restorer: &'a Restorer,
@@ -988,6 +1042,7 @@ pub struct Request<'a> {
     require_consistency: bool,
     threads: usize,
     workspace: Option<&'a mut RepairWorkspace>,
+    cancel: Cancel<'a>,
 }
 
 impl Default for Restorer {
@@ -1067,13 +1122,50 @@ impl<'a> Request<'a> {
         self
     }
 
+    /// Attach a `how-far` [`Pulse`] for cooperative cancellation and per-tile
+    /// progress reporting (checked between convolution layers and tiles).
+    #[must_use]
+    pub fn pulse(mut self, pulse: &'a dyn Pulse) -> Self {
+        self.cancel = Cancel::Pulse(pulse);
+        self
+    }
+
+    /// Attach an `enough` / `how-far` [`Stop`] token for cooperative
+    /// cancellation without progress reporting.
+    #[must_use]
+    pub fn stop(mut self, stop: &'a dyn Stop) -> Self {
+        self.cancel = Cancel::Stop(stop);
+        self
+    }
+
+    fn execute_with_cancel(
+        restorer: &Restorer,
+        prepared: &mut dyn crate::source::Source,
+        options: Options,
+        threads: usize,
+        ws: &mut RepairWorkspace,
+        cancel: Cancel<'_>,
+    ) -> Result<OutcomeKind, At<RestoreError>> {
+        match cancel {
+            Cancel::Pulse(pulse) => {
+                Self::execute_into_workspace(restorer, prepared, options, threads, ws, pulse)
+            }
+            Cancel::Stop(stop) => {
+                let pulse = StopOnly::borrowed(stop);
+                Self::execute_into_workspace(restorer, prepared, options, threads, ws, &pulse)
+            }
+        }
+    }
+
     fn execute_into_workspace(
         restorer: &Restorer,
         prepared: &mut dyn crate::source::Source,
         options: Options,
         threads: usize,
         ws: &mut RepairWorkspace,
-    ) -> Result<OutcomeKind, RestoreError> {
+        pulse: &dyn Pulse,
+    ) -> Result<OutcomeKind, At<RestoreError>> {
+        pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
         let Options {
             intent,
             provenance,
@@ -1081,7 +1173,17 @@ impl<'a> Request<'a> {
             require_consistency,
             routing: routing_override,
         } = options;
-        let model = restorer.tier(budget).ok_or(RestoreError::TierNotLoaded)?;
+        let model = restorer
+            .tier(budget)
+            .ok_or_else(|| at!(RestoreError::TierNotLoaded))?;
+
+        let policy = restorer.policy(budget);
+        let manual = policy.is_some_and(|p| p.mode == 0);
+        if manual && !matches!(routing_override, Some(Routing::Always | Routing::Never)) {
+            return Err(at!(RestoreError::UnsupportedModel(
+                "uncalibrated model requires explicit Routing::Always or Routing::Never",
+            )));
+        }
 
         // Routing decides before restoration inference. The learned default
         // also pays for plain decoded-pixel features; explicit overrides keep
@@ -1093,22 +1195,39 @@ impl<'a> Request<'a> {
                 crate::chroma_full_of(probe).is_none(),
             )
         };
-        let routing = routing_override.unwrap_or_default();
+        let routing = routing_override.unwrap_or(Routing::Auto {
+            min_gain: policy.map_or(0.25, |p| p.min_gain),
+        });
+        let graphic_threshold = policy.map_or(GRAPHIC_ZERO_AC_THRESHOLD, |p| p.graphic_threshold);
         let content = match routing {
             Routing::Auto { .. } => {
-                prepared.prepare(crate::source::Needs {
-                    pixels: None,
-                    coefficients: true,
-                })?;
+                prepared
+                    .prepare(crate::source::Needs {
+                        pixels: None,
+                        coefficients: true,
+                    })
+                    .at()?;
                 prepared
                     .coefficients_view()
                     .ok()
                     .as_ref()
-                    .and_then(classify_coefficients_view)
+                    .and_then(|c| classify_coefficients_view_at(c, graphic_threshold))
             }
             _ => None,
         };
-        let predicted = estimate_gain_for(prepared.info(), content);
+        let predicted = if manual {
+            0.0
+        } else {
+            policy.map_or_else(
+                || estimate_gain_for(prepared.info(), content),
+                |p| p.gain(prepared.info(), content),
+            )
+        };
+        if !predicted.is_finite() {
+            return Err(at!(RestoreError::UnsupportedModel(
+                "non-finite calibrated gain estimate",
+            )));
+        }
         let skip = match routing {
             Routing::Always => false,
             Routing::Never => true,
@@ -1116,14 +1235,20 @@ impl<'a> Request<'a> {
         };
         let learned = false;
         #[cfg(feature = "chooser")]
-        let (predicted, skip, learned) = if routing_override.is_none() && intent == Intent::Fidelity
+        let (predicted, skip, learned) = if routing_override.is_none()
+            && intent == Intent::Fidelity
+            && policy.is_none_or(|p| p.mode == 1)
         {
-            match crate::decoded_router::for_source_prepared_with_scratch(
+            match crate::decoded_router::for_source_prepared_with_policy_and_scratch(
                 predicted,
                 recorded,
                 prepared,
+                policy,
                 &mut ws.router_scratch,
-            )? {
+                pulse,
+            )
+            .at()?
+            {
                 Some(decision) => (decision.score() as f32, !decision.restore(), true),
                 None => (predicted, skip, learned),
             }
@@ -1138,7 +1263,7 @@ impl<'a> Request<'a> {
         // and the caller's declarations — never surfaced.
         let mut cfg = RestoreConfig::default()
             .with_threads(threads)
-            .with_high_q_identity(!learned)
+            .with_high_q_identity(!learned && !manual)
             .with_projection(Projection::Auto);
 
         // Conservative gates earlier, trading restoration coverage for fewer
@@ -1146,8 +1271,16 @@ impl<'a> Request<'a> {
         // quality guarantee; alternative routing policies are evaluated separately.
         cfg = cfg.with_high_q_margin(match intent {
             Intent::Fidelity => 0.0,
-            Intent::Conservative => 6.0,
+            Intent::Conservative => policy.map_or(6.0, |p| p.conservative_margin),
         });
+
+        if let Some(policy) = policy {
+            cfg.guard = policy.guard;
+            cfg.tile = policy.tile;
+            cfg.deblock_max_quality = policy.deblock_max_quality;
+            cfg.model_gates = (policy.mode != 0).then_some(policy.gates);
+            cfg.projection = Projection::Fixed(policy.projection(prepared.info()));
+        }
 
         // Provenance currently affects only whether the strict box is
         // available. `FreshEncode` is the one claim that unlocks anything, and
@@ -1166,7 +1299,9 @@ impl<'a> Request<'a> {
             skip || (require_consistency && geometry_unavailable),
             prepared,
             ws,
-        )?;
+            pulse,
+        )
+        .at()?;
         let consistency_unavailable =
             geometry_unavailable || ws.restore_report.projection.len() != 3;
         if require_consistency
@@ -1177,7 +1312,7 @@ impl<'a> Request<'a> {
         {
             // A partial projection cannot satisfy the request. Return the
             // decode, never restored pixels labeled Unchanged.
-            crate::restore_prepared_into(model, &cfg, true, prepared, ws)?;
+            crate::restore_prepared_into(model, &cfg, true, prepared, ws, pulse).at()?;
         }
         let chroma = match ws.restore_report.chroma_full {
             Some(true) => Chroma::Full,
@@ -1238,7 +1373,7 @@ impl<'a> Request<'a> {
     pub fn run_into_workspace<'w>(
         self,
         ws: &'w mut RepairWorkspace,
-    ) -> Result<WorkspaceOutcome<'w>, RestoreError> {
+    ) -> Result<WorkspaceOutcome<'w>, At<RestoreError>> {
         let options = Options {
             intent: self.intent,
             provenance: self.provenance,
@@ -1246,8 +1381,15 @@ impl<'a> Request<'a> {
             require_consistency: self.require_consistency,
             routing: self.routing,
         };
-        let kind =
-            Self::execute_into_workspace(self.restorer, self.source, options, self.threads, ws)?;
+        let kind = Self::execute_with_cancel(
+            self.restorer,
+            self.source,
+            options,
+            self.threads,
+            ws,
+            self.cancel,
+        )
+        .at()?;
         let total = ws.width * ws.height * 3;
         let pixels = PixelsRef {
             planes: &ws.buf_a[..total],
@@ -1270,7 +1412,7 @@ impl<'a> Request<'a> {
     }
 
     /// Run it.
-    pub fn run(self) -> Result<Outcome, RestoreError> {
+    pub fn run(self) -> Result<Outcome, At<RestoreError>> {
         let Self {
             restorer,
             source,
@@ -1281,6 +1423,7 @@ impl<'a> Request<'a> {
             require_consistency,
             threads,
             workspace,
+            cancel,
         } = self;
 
         let mut temp_ws;
@@ -1299,7 +1442,8 @@ impl<'a> Request<'a> {
             require_consistency,
             routing,
         };
-        let kind = Self::execute_into_workspace(restorer, source, options, threads, ws)?;
+        let kind =
+            Self::execute_with_cancel(restorer, source, options, threads, ws, cancel).at()?;
         let total = ws.width * ws.height * 3;
         let planes = if take_planes {
             ws.buf_a.truncate(total);

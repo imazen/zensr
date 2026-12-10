@@ -5,8 +5,8 @@ guards and coefficient projection, but their request types are distinct.
 
 | Caller | Entry point | JPEG ownership |
 |---|---|---|
-| Applications loading `.zensr` files or raw models | `zensr_zenjpeg::model_file::ModelBundle` and `zensr_zenjpeg::api::Restorer` | `zensr-zenjpeg` parses and decodes JPEG bytes. |
-| Codecs supplying decoded samples and coefficients | `zensr::api::Restorer` and `zensr::source::Source` | The codec owns parsing, limits, decoding, color management and orientation. |
+| Codecs or apps loading `.zensr` files or raw models | `zensr::ModelBundle`, `zensr::api::Restorer`, and `zensr::source::Source` | The codec owns parsing, limits, decoding, color management and orientation. |
+| Legacy standalone JPEG wrapper | `zensr_zenjpeg::model_file::ModelBundle` and `zensr_zenjpeg::api::Restorer` | `zensr-zenjpeg` parses and decodes JPEG bytes (compatibility path). |
 | Native zenjpeg/browser preview | Draft zenjpeg `restoration` feature calling `zensr` | Pinned review integration; not on zenjpeg main. |
 
 ## Application API
@@ -32,20 +32,32 @@ color space; ICC conversion, orientation and crop belong to the codec after
 repair. `Restorer::restore(&mut source)` executes the existing repair policy.
 The optional chooser consumes the existing `zenanalyze-api` feature contract.
 
-### Strided pixel, `zenpixels`, and DCT block views
+### Strided pixel, `zenpixels` 0.6, DCT blocks, cancellation, and containers
 
+- **Single-file containers (`zensr::ModelBundle`):** `ModelBundle::from_file`
+  and `ModelBundle::from_bytes` validate `.zensr` containers (SHA-256 checksum,
+  weight/metadata binding, parameter bounds, feature-schema hash) without a
+  JPEG codec dependency. `into_restorer()` constructs a `zensr::api::Restorer`
+  bound to that container's policy; manual (mode-0) containers require explicit
+  `Routing::Always` or `Routing::Never`.
+- **Traced errors (`whereat`) & cooperative cancellation (`how-far`):**
+  Fallible `zensr` operations return `whereat::At<RestoreError>` (`zensr::Traced`),
+  and `Request::pulse(&dyn Pulse)` / `Request::stop(&dyn Stop)` check
+  cancellation cooperatively before routing, before decode, between convolution
+  layers and tiles inside `zensr-micro`, and before each projected plane.
 - **Pixel input (`zensr::source::EncodedRgb8`):** `EncodedRgb8::new` and
   `EncodedRgb8::new_strided` validate packed or row-padded RGB8 slices. Under
-  the optional `zenpixels` feature (`zensr/zenpixels`), `EncodedRgb8` bridges
-  zero-copy with `zenpixels::PixelSlice` (`from_pixel_slice`, `From`/`TryFrom`),
-  tagging outgoing slices with `PixelDescriptor::RGB8` (`TransferFunction::Unknown`)
-  because samples remain in JPEG coding RGB prior to ICC conversion.
+  the optional `zenpixels` feature (`zensr/zenpixels`, `zenpixels 0.6`),
+  `EncodedRgb8` bridges zero-copy with `zenpixels::PixelView`
+  (`from_pixel_view`, `TryFrom`), tagging outgoing views with
+  `zensr::CODING_RGB8` (`SampleLayout::RGB8`, `ColorSpace::Untagged`) because
+  samples remain in JPEG coding RGB prior to ICC conversion.
 - **Pixel output (`Pixels` and `PixelsRef`):** `write_rgb8_strided` and
   `write_rgb_f32_strided` write interleaved output directly into caller-owned
   strided slices without touching row padding or allocating on the heap. Under
-  `zenpixels`, `write_pixel_slice` writes into typed or type-erased
-  `PixelSliceMut` (`U8` or `F32`), and `to_pixel_buffer_rgb8` /
-  `to_pixel_buffer_rgb_f32` allocate owned `PixelBuffer`s.
+  `zenpixels`, `write_pixel_view` writes into single-slab or banded
+  `PixelViewMut` (`SampleLayout::RGB8` or `SampleLayout::RGBF32`), and
+  `to_pixel_buf_rgb8` / `to_pixel_buf_rgb_f32` allocate owned `PixelBuf`s.
 - **Borrowed JPEG DCT blocks (`JpegDctBlocks` and `CoefficientsView`):**
   `zensr::source::JpegDctBlocks` (`{ coeffs: &[i16], blocks_wide, blocks_high, quant_table }`)
   matches the zero-copy 64-element zigzag block layout used by `zenjpeg`
@@ -65,14 +77,12 @@ The optional chooser consumes the existing `zenanalyze-api` feature contract.
   runs without an explicit `Routing` override); `Request::workspace(&mut ws).run()`
   reuses the same internal scratch while returning an owned `Outcome`.
 
-The extracted engine is on zensr main. The full zenjpeg adapter remains a draft:
-all native layouts/row entry points, arbitrary ICC, crop, cancellation and
-resource limits have not been qualified. The old `zensr-zenjpeg` path remains
-supported; completing its replacement is outside the delivered extraction.
-Container loading currently belongs to `zensr-zenjpeg`, not the new engine.
-The preview also resolves local and Git copies of `zensr-micro`; their model
-types are distinct Cargo identities. Sharing a loaded model across these APIs
-requires aligned sources or an explicit bridge.
+The extracted engine is on zensr main, including `ModelBundle` container
+loading, `whereat` traced errors, `how-far` cancellation, and `zenpixels 0.6`
+carriers. The full zenjpeg adapter remains a draft: all native layouts/row
+entry points, arbitrary ICC, crop, cancellation and resource limits have not
+been qualified on zenjpeg main. The old `zensr-zenjpeg` path remains supported
+as a compatibility shim until the native zenjpeg adapter lands.
 
 ## Meaning of the result
 

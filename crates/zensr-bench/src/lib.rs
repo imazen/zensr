@@ -117,7 +117,7 @@ pub fn center_crop(img: &Rgb8Img, cap: usize) -> Option<Rgb8Img> {
 pub fn resize_rgb8(img: &Rgb8Img, dw: usize, dh: usize, filter: zenresize::Filter) -> Rgb8Img {
     let config = zenresize::ResizeConfig::builder(img.w as u32, img.h as u32, dw as u32, dh as u32)
         .filter(filter)
-        .format(zenresize::PixelDescriptor::RGB8_SRGB)
+        .format(zenresize::PixelFormat::RGB8_SRGB)
         .build();
     let out = zenresize::Resizer::new(&config).resize(&img.px);
     Rgb8Img {
@@ -164,13 +164,25 @@ pub fn psnr_rgb8(a: &Rgb8Img, b: &Rgb8Img) -> f64 {
 }
 
 pub fn ssim2(a: &Rgb8Img, b: &Rgb8Img) -> f64 {
-    use imgref::Img;
-    let conv = |i: &Rgb8Img| -> Img<Vec<[u8; 3]>> {
-        let v: Vec<[u8; 3]> = i.px.as_chunks::<3>().0.to_vec();
-        Img::new(v, i.w, i.h)
+    let Ok(sa) = fast_ssim2::PixelSlice::new(
+        &a.px,
+        a.w as u32,
+        a.h as u32,
+        a.w * 3,
+        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+    ) else {
+        return f64::NAN;
     };
-    let (ra, rb) = (conv(a), conv(b));
-    fast_ssim2::compute_ssimulacra2(ra.as_ref(), rb.as_ref()).unwrap_or(f64::NAN)
+    let Ok(sb) = fast_ssim2::PixelSlice::new(
+        &b.px,
+        b.w as u32,
+        b.h as u32,
+        b.w * 3,
+        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+    ) else {
+        return f64::NAN;
+    };
+    fast_ssim2::compute_ssimulacra2(&sa, &sb).unwrap_or(f64::NAN)
 }
 
 pub fn butter_n3(a: &Rgb8Img, b: &Rgb8Img) -> f64 {

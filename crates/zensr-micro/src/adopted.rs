@@ -11,8 +11,10 @@ use crate::simd::{
     gate_all_dispatch, prelu_dispatch, silu_all_dispatch,
 };
 use crate::{nearest_add, pack_conv1x1, pack_conv3x3, pixel_shuffle_s_strided};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use how_far::{NoPulse, ProgressExt, Pulse, StopReason};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+use whereat::{at, At};
 
 /// Colorspace the model was trained in. Graph-identical either way; the
 /// caller must feed planes in the matching space (see zensr-zenjpeg).
@@ -352,7 +354,22 @@ impl AdoptedModel {
         out: &mut [f32],
         ws: &mut ModelWorkspace,
     ) {
-        self.forward_at_with_scratch(input, h, w, out, 0, 0, &mut ws.primary);
+        self.forward_with_pulse(input, h, w, out, ws, &NoPulse)
+            .expect("NoPulse never cancels");
+    }
+
+    /// Whole-tile forward reusing `ws` scratch buffers with cooperative
+    /// `how-far` cancellation checked between convolution layers.
+    pub fn forward_with_pulse(
+        &self,
+        input: &[f32],
+        h: usize,
+        w: usize,
+        out: &mut [f32],
+        ws: &mut ModelWorkspace,
+        pulse: &dyn Pulse,
+    ) -> Result<(), At<StopReason>> {
+        self.forward_at_with_scratch(input, h, w, out, 0, 0, &mut ws.primary, pulse)
     }
 
     /// `forward` on a window whose column 0 / row 0 sit at image x / y parity
@@ -368,16 +385,18 @@ impl AdoptedModel {
         ox: usize,
         oy: usize,
         sc: &mut TileScratch,
-    ) {
+        pulse: &dyn Pulse,
+    ) -> Result<(), At<StopReason>> {
         let plane = h * w;
         let cs = plane; // identity stride (padding measured 2x slower — see PLAN appendix)
         let s = self.scale;
         assert_eq!(input.len(), 3 * plane);
         assert_eq!(out.len(), 3 * plane * s * s);
+        pulse.check().map_err(|r| at!(r))?;
         if plane == 0 {
             // No rows or no columns: the upscaled image is empty as well (`out`
             // is checked to be empty above). The kernels assume one row to fill.
-            return;
+            return Ok(());
         }
         match self.arch {
             Arch::Compact { nf, nc } => {
@@ -408,6 +427,7 @@ impl AdoptedModel {
                 );
                 prelu_dispatch(&mut cur[..span_nf], &self.slopes[0], nf, plane, cs);
                 for i in 0..nc {
+                    pulse.check().map_err(|r| at!(r))?;
                     match self.wino.get(1 + i).and_then(|o| o.as_ref()) {
                         Some((u, raw)) => conv3x3_wino_dispatch_with_scratch(
                             &cur[..span_nf],
@@ -440,6 +460,7 @@ impl AdoptedModel {
                     prelu_dispatch(&mut nxt[..span_nf], &self.slopes[1 + i], nf, plane, cs);
                     core::mem::swap(&mut cur, &mut nxt);
                 }
+                pulse.check().map_err(|r| at!(r))?;
                 let cpad = (3 * s2).next_multiple_of(4);
                 let pre = ensure_len(pre_vec, cpad * cs);
                 conv3x3_packed_dispatch_with_scratch(
@@ -510,6 +531,7 @@ impl AdoptedModel {
                 let t1 = ensure_len(t1_vec, fc * cs);
                 let mut t2 = ensure_len(t2_vec, fc * cs);
                 for blk in 0..6 {
+                    pulse.check().map_err(|r| at!(r))?;
                     let base = 1 + blk * 3;
                     conv3x3_packed_dispatch_with_scratch(
                         &b_prev[..span_fc],
@@ -562,6 +584,7 @@ impl AdoptedModel {
                     }
                 }
                 // conv_2 on b6
+                pulse.check().map_err(|r| at!(r))?;
                 conv3x3_packed_dispatch_with_scratch(
                     &b_prev[..span_fc],
                     fc,
@@ -607,6 +630,7 @@ impl AdoptedModel {
                 pixel_shuffle_s_strided(pre, cs, out, h, w, s);
             }
         }
+        Ok(())
     }
 
     fn choose_tile_size(&self, h: usize, w: usize, threads: usize, tile: usize) -> usize {
@@ -790,14 +814,39 @@ impl AdoptedModel {
         out: &mut [f32],
         ws: &mut ModelWorkspace,
     ) {
+        self.upscale_tiled_with_pulse(input, h, w, threads, tile, out, ws, &NoPulse)
+            .expect("NoPulse never cancels");
+    }
+
+    /// Exact-halo tiled upscale writing into caller-supplied `out` (`[3, s*h, s*w]`)
+    /// and reusing `ws` scratch buffers, with cooperative `how-far` cancellation
+    /// (checked per tile and between convolution layers) and per-tile progress.
+    ///
+    /// When `threads <= 1` and `ws` is already warmed for the chosen tile size,
+    /// this method performs zero heap allocations.
+    ///
+    /// If inference unwinds or is cancelled before completion, the destination is
+    /// cleared to zero so partial tile outputs never escape.
+    pub fn upscale_tiled_with_pulse(
+        &self,
+        input: &[f32],
+        h: usize,
+        w: usize,
+        threads: usize,
+        tile: usize,
+        out: &mut [f32],
+        ws: &mut ModelWorkspace,
+        pulse: &dyn Pulse,
+    ) -> Result<(), At<StopReason>> {
         let s = self.scale;
         let halo = self.halo();
         let tile = self.choose_tile_size(h, w, threads, tile);
         assert_eq!(input.len(), 3 * h * w);
         let (oh, ow) = (s * h, s * w);
         assert_eq!(out.len(), 3 * oh * ow);
+        pulse.check().map_err(|r| at!(r))?;
         if h == 0 || w == 0 {
-            return;
+            return Ok(());
         }
         let mut output = TiledOutput {
             pixels: out,
@@ -808,14 +857,23 @@ impl AdoptedModel {
         let tiles_y = h.div_ceil(tile);
         let n_tiles = tiles_x * tiles_y;
         if n_tiles == 1 {
-            self.forward_at_with_scratch(input, h, w, out, 0, 0, &mut ws.primary);
+            self.forward_at_with_scratch(input, h, w, out, 0, 0, &mut ws.primary, pulse)?;
+            pulse.step(1).map_err(|r| at!(r))?;
             output.complete = true;
-            return;
+            return Ok(());
+        }
+        struct TileRect {
+            x0: usize,
+            y0: usize,
+            ew: usize,
+            eh: usize,
+            cx: usize,
+            cy: usize,
+            cw: usize,
+            ch: usize,
         }
         let threads = threads.max(1).min(n_tiles);
-        let run_tile = |idx: usize,
-                        sc: &mut TileScratch|
-         -> (usize, usize, usize, usize, usize, usize, usize, usize) {
+        let run_tile = |idx: usize, sc: &mut TileScratch| -> Result<TileRect, At<StopReason>> {
             let (tx, ty) = (idx % tiles_x, idx / tiles_x);
             let x0 = tx * tile;
             let y0 = ty * tile;
@@ -842,7 +900,7 @@ impl AdoptedModel {
             }
             let ext_in = core::mem::take(&mut sc.ext_in);
             let mut tile_out = core::mem::take(&mut sc.tile_out);
-            self.forward_at_with_scratch(
+            let res = self.forward_at_with_scratch(
                 &ext_in[..ext_len],
                 eh,
                 ew,
@@ -850,17 +908,37 @@ impl AdoptedModel {
                 ex0 % 2,
                 ey0 % 2,
                 sc,
+                pulse,
             );
             sc.ext_in = ext_in;
             sc.tile_out = tile_out;
+            res?;
             let (cx, cy) = ((x0 - ex0) * s, (y0 - ey0) * s);
             let (cw, ch) = ((x1 - x0) * s, (y1 - y0) * s);
-            (x0, y0, ew, eh, cx, cy, cw, ch)
+            Ok(TileRect {
+                x0,
+                y0,
+                ew,
+                eh,
+                cx,
+                cy,
+                cw,
+                ch,
+            })
         };
 
         if threads == 1 {
             for idx in 0..n_tiles {
-                let (x0, y0, ew, eh, cx, cy, cw, ch) = run_tile(idx, &mut ws.primary);
+                let TileRect {
+                    x0,
+                    y0,
+                    ew,
+                    eh,
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                } = run_tile(idx, &mut ws.primary)?;
                 for c in 0..3 {
                     for y in 0..ch {
                         let src = &ws.primary.tile_out
@@ -868,6 +946,7 @@ impl AdoptedModel {
                         out[c * oh * ow + (y0 * s + y) * ow + x0 * s..][..cw].copy_from_slice(src);
                     }
                 }
+                pulse.step(1).map_err(|r| at!(r))?;
             }
         } else {
             let extra = threads - 1;
@@ -876,12 +955,39 @@ impl AdoptedModel {
             }
             let out_mu = Mutex::new(out);
             let next = AtomicUsize::new(0);
+            let cancelled = AtomicBool::new(false);
+            let stop_err: Mutex<Option<At<StopReason>>> = Mutex::new(None);
+            let record_stop = |err: At<StopReason>| {
+                cancelled.store(true, Ordering::Relaxed);
+                let mut slot = stop_err.lock().unwrap_or_else(PoisonError::into_inner);
+                if slot.is_none() {
+                    *slot = Some(err);
+                }
+            };
             let worker_loop = |sc: &mut TileScratch| loop {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
                 let idx = next.fetch_add(1, Ordering::Relaxed);
                 if idx >= n_tiles {
                     break;
                 }
-                let (x0, y0, ew, eh, cx, cy, cw, ch) = run_tile(idx, sc);
+                let TileRect {
+                    x0,
+                    y0,
+                    ew,
+                    eh,
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                } = match run_tile(idx, sc) {
+                    Ok(rect) => rect,
+                    Err(err) => {
+                        record_stop(err);
+                        break;
+                    }
+                };
                 // Each tile owns a disjoint core. If a sibling panics, the
                 // scope joins every worker before the output guard clears it.
                 let mut guard = out_mu.lock().unwrap_or_else(PoisonError::into_inner);
@@ -893,6 +999,11 @@ impl AdoptedModel {
                             .copy_from_slice(src);
                     }
                 }
+                drop(guard);
+                if let Err(reason) = pulse.step(1) {
+                    record_stop(at!(reason));
+                    break;
+                }
             };
             let primary = &mut ws.primary;
             let extras = &mut ws.workers[..extra];
@@ -902,8 +1013,15 @@ impl AdoptedModel {
                 }
                 worker_loop(primary);
             });
+            if let Some(err) = stop_err
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+            {
+                return Err(err);
+            }
         }
         output.complete = true;
+        Ok(())
     }
 }
 
