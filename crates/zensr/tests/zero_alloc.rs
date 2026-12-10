@@ -2,6 +2,8 @@
 //! `JpegDctBlocks` views, and zero-allocation `RepairWorkspace` execution.
 #![forbid(unsafe_code)]
 
+whereat::define_at_crate_info!(path = "crates/zensr/");
+
 use zensr::api::{
     Budget, Consistency, Intent, NotCertified, Outcome, Provenance, RepairWorkspace, Restorer,
     Routing, SkipReason, WorkspaceOutcome,
@@ -215,11 +217,11 @@ impl Source for MockJpegSource {
         &self.info
     }
 
-    fn prepare(&mut self, _needs: Needs) -> Result<(), RestoreError> {
+    fn prepare(&mut self, _needs: Needs) -> Result<(), zensr::Traced<RestoreError>> {
         Ok(())
     }
 
-    fn pixels(&self, mode: DecodeMode) -> Result<EncodedRgb8<'_>, RestoreError> {
+    fn pixels(&self, mode: DecodeMode) -> Result<EncodedRgb8<'_>, zensr::Traced<RestoreError>> {
         let data = match mode {
             DecodeMode::Plain => &self.plain_strided,
             DecodeMode::Deblocked => &self.deblocked_strided,
@@ -230,17 +232,17 @@ impl Source for MockJpegSource {
             self.info.dimensions.height,
             self.stride,
         )
-        .map_err(RestoreError::UnsupportedPixels)
+        .map_err(|msg| whereat::at!(RestoreError::UnsupportedPixels(msg)))
     }
 
-    fn coefficients(&self) -> Result<Coefficients<'_>, RestoreError> {
+    fn coefficients(&self) -> Result<Coefficients<'_>, zensr::Traced<RestoreError>> {
         Ok(Coefficients {
             components: self.component_array().to_vec(),
             quant_tables: &self.quant_tables,
         })
     }
 
-    fn coefficients_view(&self) -> Result<CoefficientsView<'_>, RestoreError> {
+    fn coefficients_view(&self) -> Result<CoefficientsView<'_>, zensr::Traced<RestoreError>> {
         let comps = self.component_array();
         Ok(CoefficientsView::new(&comps, &self.quant_tables))
     }
@@ -623,6 +625,64 @@ fn repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes() {
     });
 }
 
+#[test]
+fn cooperative_how_far_cancellation_stops_cleanly_with_trace() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CancelAfter(AtomicUsize);
+    impl zensr::Stop for CancelAfter {
+        fn check(&self) -> Result<(), zensr::StopReason> {
+            let prev = self.0.fetch_sub(1, Ordering::Relaxed);
+            if prev == 0 {
+                Err(zensr::StopReason::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let model = load_canon4();
+    let restorer = Restorer::new().with_tier(Budget::Realtime, model);
+    let mut src = MockJpegSource::new(
+        (64, 64),
+        4,
+        "LibjpegTurbo",
+        "IjgQuality",
+        35.0,
+        "S420",
+        false,
+    );
+
+    // Stop immediately on check #0
+    let immediate = CancelAfter(AtomicUsize::new(0));
+    let err = restorer
+        .restore(&mut src)
+        .routing(Routing::Always)
+        .threads(1)
+        .stop(&immediate)
+        .run()
+        .unwrap_err();
+    assert!(matches!(
+        err.error(),
+        RestoreError::Stopped(zensr::StopReason::Cancelled)
+    ));
+    assert!(err.frame_count() >= 1, "whereat trace should carry frames");
+
+    // Stop mid-inference (after initial checks, inside conv layers)
+    let mid_infer = CancelAfter(AtomicUsize::new(4));
+    let err_mid = restorer
+        .restore(&mut src)
+        .routing(Routing::Always)
+        .threads(1)
+        .stop(&mid_infer)
+        .run()
+        .unwrap_err();
+    assert!(matches!(
+        err_mid.error(),
+        RestoreError::Stopped(zensr::StopReason::Cancelled)
+    ));
+}
+
 #[cfg(feature = "zenpixels")]
 #[test]
 fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
@@ -630,7 +690,7 @@ fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
         return;
     }
     let (w, h) = (25u32, 19u32);
-    let stride = (w as usize * 3) + 12; // multiple of 3 for Rgb<u8> pixel alignment
+    let stride = (w as usize * 3) + 12;
     let mut raw = vec![0xCCu8; h as usize * stride];
     for y in 0..h as usize {
         for x in 0..w as usize {
@@ -641,21 +701,20 @@ fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
         }
     }
 
-    // Input bridge: PixelSlice (typed and erased) <-> EncodedRgb8 using coding-space RGB8.
-    let slice = zenpixels::PixelSlice::new(&raw, w, h, stride, zenpixels::PixelDescriptor::RGB8)
-        .expect("valid strided RGB8 slice");
-    let typed = slice.try_typed::<rgb::Rgb<u8>>().unwrap();
-    let enc = EncodedRgb8::from(typed);
+    // Input bridge: PixelView <-> EncodedRgb8 using coding-space CODING_RGB8.
+    let view = zenpixels::PixelView::new(&raw, w, h, stride, &zensr::CODING_RGB8)
+        .expect("valid strided RGB8 view");
+    let enc = EncodedRgb8::from_pixel_view(view).unwrap();
     assert_eq!(enc.dimensions(), (w, h));
     assert_eq!(enc.stride, stride);
 
-    let back_slice = zenpixels::PixelSlice::try_from(enc).unwrap();
-    assert_eq!(back_slice.descriptor(), zenpixels::PixelDescriptor::RGB8);
-    assert_eq!(back_slice.stride(), stride);
-    let enc2 = EncodedRgb8::try_from(back_slice).unwrap();
+    let back_view = zenpixels::PixelView::try_from(enc).unwrap();
+    assert_eq!(back_view.format(), &zensr::CODING_RGB8);
+    assert_eq!(back_view.as_strided().unwrap().1, stride);
+    let enc2 = EncodedRgb8::try_from(back_view).unwrap();
     assert_eq!(enc2.stride, stride);
 
-    // Output bridge: zero-alloc write_pixel_slice (U8 + F32) and owned to_pixel_buffer_rgb8/f32.
+    // Output bridge: zero-alloc write_pixel_view (RGB8 + RGBF32) and owned to_pixel_buf_rgb8/f32.
     let model = load_canon4();
     let mut ws = RepairWorkspace::with_capacity(32, 32, &model, 0);
     let restorer = Restorer::new().with_tier(Budget::Realtime, model);
@@ -670,42 +729,38 @@ fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
     );
 
     let mut dst_u8_backing = vec![0xEEu8; h as usize * stride];
-    let mut dst_u8_slice = zenpixels::PixelSliceMut::new(
-        &mut dst_u8_backing,
-        w,
-        h,
-        stride,
-        zenpixels::PixelDescriptor::RGB8,
-    )
-    .unwrap();
+    let mut dst_u8_view =
+        zenpixels::PixelViewMut::new(&mut dst_u8_backing, w, h, stride, &zensr::CODING_RGB8)
+            .unwrap();
 
-    let mut dst_f32_buf = zenpixels::PixelBuffer::<rgb::Rgb<f32>>::try_new_typed(w, h).unwrap();
+    let mut dst_f32_buf =
+        zenpixels::PixelBuf::new_raw_zeroed(w, h, zensr::CODING_RGBF32.clone()).unwrap();
 
-    assert_zero_alloc("zenpixels write_pixel_slice U8 + F32", || {
+    assert_zero_alloc("zenpixels write_pixel_view RGB8 + RGBF32", || {
         let out = restorer
             .restore(&mut src)
             .routing(Routing::Always)
             .threads(1)
             .run_into_workspace(&mut ws)
             .unwrap();
-        out.pixels().write_pixel_slice(&mut dst_u8_slice).unwrap();
-        let mut f32_slice = dst_f32_buf.as_slice_mut();
-        out.pixels().write_pixel_slice(&mut f32_slice).unwrap();
+        out.pixels().write_pixel_view(&mut dst_u8_view).unwrap();
+        let mut f32_view = dst_f32_buf.as_view_mut();
+        out.pixels().write_pixel_view(&mut f32_view).unwrap();
     });
 
-    // Verify padding bytes in strided dst_u8_backing stayed 0xEE and pixels match to_pixel_buffer_rgb8.
+    // Verify padding bytes in strided dst_u8_backing stayed 0xEE and pixels match to_pixel_buf_rgb8.
     let full_out = restorer
         .restore(&mut src)
         .routing(Routing::Always)
         .threads(1)
         .run()
         .unwrap();
-    let owned_u8 = full_out.pixels().to_pixel_buffer_rgb8().unwrap();
-    let owned_f32 = full_out.pixels().to_pixel_buffer_rgb_f32().unwrap();
-    assert_eq!(owned_u8.descriptor(), zenpixels::PixelDescriptor::RGB8);
-    assert_eq!(owned_f32.descriptor(), zenpixels::PixelDescriptor::RGBF32);
+    let owned_u8 = full_out.pixels().to_pixel_buf_rgb8().unwrap();
+    let owned_f32 = full_out.pixels().to_pixel_buf_rgb_f32().unwrap();
+    assert_eq!(owned_u8.format(), &zensr::CODING_RGB8);
+    assert_eq!(owned_f32.format(), &zensr::CODING_RGBF32);
 
-    let owned_u8_view = owned_u8.rows(0, h);
+    let owned_u8_view = owned_u8.as_view();
     for y in 0..h as usize {
         assert_eq!(
             &dst_u8_backing[y * stride..y * stride + w as usize * 3],
@@ -717,8 +772,8 @@ fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
                 .all(|&b| b == 0xEE)
         );
     }
-    let got_f32_view = dst_f32_buf.rows(0, h);
-    let exp_f32_view = owned_f32.rows(0, h);
+    let got_f32_view = dst_f32_buf.as_view();
+    let exp_f32_view = owned_f32.as_view();
     for y in 0..h {
         assert_eq!(got_f32_view.row(y), exp_f32_view.row(y));
     }

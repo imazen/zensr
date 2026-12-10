@@ -1,39 +1,10 @@
-//! Hand-rolled inference for SPANF (NTIRE25 team24, feature_channels=32, x4).
+//! Hand-rolled inference for SPANF (NTIRE25 team24, feature_channels=32, x4)
+//! and adopted Compact / SPAN-48 restoration models.
 //!
-//! Feasibility probe for a sub-300KB SR runtime: the entire op vocabulary is
-//! grouped/plain conv3x3, conv1x1, SiLU, a sigmoid gate, channel concat, and
-//! PixelShuffle. Scalar-but-vectorizable safe Rust; magetypes SIMD comes later
-//! if the size/speed answer justifies it.
-// SAFETY POLICY.
-//
-// The crate is `forbid(unsafe_code)` by default and that is the shipping
-// configuration. The optional `unsafe-experiments` feature relaxes it to
-// `deny(unsafe_code)`, so unsafe becomes possible only where a site carries an
-// explicit `#[allow(unsafe_code)]` — which makes every such site greppable and
-// individually removable.
-//
-// *** TEMPORARY — MARKED FOR REMOVAL. ***
-// This feature exists to measure whether raw-pointer / intrinsic formulations
-// beat the safe ones in the conv kernels. It is off by default, must never be
-// enabled in a shipped build, and should be deleted once each experiment has
-// either been rejected or replaced by a safe formulation with the same
-// codegen. Track the open sites with:
-//     rg '#\[allow\(unsafe_code\)\]' crates/zensr-micro
-//
-// STATUS 2026-09-08 — both experiments are now closed, so the only thing this
-// gate still carries is the ability to run the next one:
-//   REJECTED  a pointer cast replacing a per-tap bounds check: within noise,
-//             LLVM had already elided the check.
-//   REPLACED  the funnel-shift tap load (examples/tap_load_probe). It shipped
-//             as SAFE code on magetypes' unpublished `concat_shift`; the kernel
-//             now reads the three taps as three safe unaligned loads instead (no
-//             released magetypes has `concat_shift`), so the unsafe formulation
-//             has no remaining caller.
-// The gate is kept only because the user's grant of unsafe experimentation is
-// conditional on it existing; delete it, and `examples/tap_load_probe`, once
-// no further experiment is planned.
-#![cfg_attr(not(feature = "unsafe-experiments"), forbid(unsafe_code))]
-#![cfg_attr(feature = "unsafe-experiments", deny(unsafe_code))]
+//! 100% safe Rust (`#![forbid(unsafe_code)]`) with `archmage`/`magetypes` SIMD
+//! dispatch (`#[attune]`), bit-exact halo tiling, and reusable zero-allocation
+//! workspaces.
+#![forbid(unsafe_code)]
 // Three lints fight the kernel style rather than finding defects here:
 //
 // `too_many_arguments` — convolution kernels take their shape (in/out channels,
@@ -51,6 +22,11 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::needless_range_loop)]
 #![allow(clippy::identity_op)]
+
+whereat::define_at_crate_info!(path = "crates/zensr-micro/");
+
+pub use how_far::{NoPulse, Pulse, Stop, StopReason, Unstoppable};
+pub use whereat::At;
 
 pub mod adopted;
 pub mod consist;
@@ -906,10 +882,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "px")]
+    #[cfg(all(feature = "px", feature = "internals"))]
     #[test]
     fn px_strided_matches_tight_and_raw() {
-        use zenpixels::{PixelDescriptor, PixelSlice};
+        use zenpixels::{formats, PixelView};
         let wbuf = lcg(TOTAL_FLOATS, 4321, 0.12);
         let model = SpanfModel::new(wbuf.clone()).unwrap();
         let wv = SpanfWeights::parse(&wbuf).unwrap();
@@ -927,7 +903,7 @@ mod tests {
 
         let bytes: &[u8] = bytemuck::cast_slice(&inter);
         let tight =
-            PixelSlice::new(bytes, wd as u32, h as u32, wd * 12, PixelDescriptor::RGBF32).unwrap();
+            PixelView::new(bytes, wd as u32, h as u32, wd * 12, &formats::RGBF32_LINEAR).unwrap();
         let out_t = px::spanf_x4_px(&model, &tight, 2, 32).unwrap();
 
         // Same pixels behind a padded stride (5 extra px per row).
@@ -938,20 +914,21 @@ mod tests {
                 .copy_from_slice(&inter[y * wd * 3..(y + 1) * wd * 3]);
         }
         let sbytes: &[u8] = bytemuck::cast_slice(&sdata);
-        let strided = PixelSlice::new(
+        let strided = PixelView::new(
             sbytes,
             wd as u32,
             h as u32,
             sw * 12,
-            PixelDescriptor::RGBF32,
+            &formats::RGBF32_LINEAR,
         )
         .unwrap();
         let out_s = px::spanf_x4_px(&model, &strided, 2, 32).unwrap();
 
         let (oh, ow) = (4 * h, 4 * wd);
-        let (vt, vs) = (out_t.as_slice(), out_s.as_slice());
+        let (vt, vs) = (out_t.as_view(), out_s.as_view());
         assert_eq!(vt.width() as usize, ow);
-        assert_eq!(vt.rows() as usize, oh);
+        assert_eq!(vt.height() as usize, oh);
+        assert_eq!(vt.format(), &formats::RGBF32_LINEAR);
         let mut max = 0f32;
         for y in 0..oh {
             let rt: &[f32] = bytemuck::cast_slice(vt.row(y as u32));

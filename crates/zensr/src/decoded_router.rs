@@ -6,7 +6,9 @@ use crate::RestoreError;
 use crate::decoded_router_features as definitions;
 #[cfg(test)]
 use crate::decoded_router_model as fitted;
+use how_far::Pulse;
 use std::sync::OnceLock;
+use whereat::{At, at};
 
 #[cfg(test)]
 #[path = "decoded_router/spatial.rs"]
@@ -53,16 +55,57 @@ fn predict_candidate(numeric: &[f64; 37], categories: &[&str; 3]) -> Option<Pred
 pub(crate) struct Prediction {
     gain: f64,
     risk: f64,
+    penalty: f64,
+    threshold: f64,
 }
 
 impl Prediction {
     pub(crate) fn score(&self) -> f64 {
-        self.gain - candidate::PENALTY * self.risk
+        self.gain - self.penalty * self.risk
     }
 
     pub(crate) fn restore(&self) -> bool {
-        self.score() >= candidate::THRESHOLD
+        self.score() >= self.threshold
     }
+}
+
+fn predict_router(
+    numeric: &[f64; 37],
+    categories: &[&str; 3],
+    router: &crate::model_file::Router,
+) -> Option<Prediction> {
+    if !numeric.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut gain = router.gain_bias;
+    let mut risk = router.risk_bias;
+    for (i, value) in numeric.iter().enumerate() {
+        let z = (value - router.mean[i]) / router.scale[i];
+        gain += z * router.gain[i];
+        risk += z * router.risk[i];
+    }
+    let mut offset = numeric.len();
+    for (value, known) in categories.iter().zip(&router.categories) {
+        for (i, category) in known.iter().enumerate() {
+            if *value == category.as_str() {
+                gain += router.gain[offset + i];
+                risk += router.risk[offset + i];
+            }
+        }
+        offset += known.len();
+    }
+    let risk = if risk >= 0.0 {
+        1.0 / (1.0 + (-risk).exp())
+    } else {
+        let e = risk.exp();
+        e / (1.0 + e)
+    };
+    (gain.is_finite() && risk.is_finite()).then_some(Prediction {
+        gain,
+        risk,
+        penalty: router.penalty,
+        threshold: router.threshold,
+    })
 }
 
 #[cfg(test)]
@@ -98,7 +141,12 @@ fn predict_heads(numeric: &[f64; 37], categories: &[&str; 3], heads: &Heads) -> 
         let e = risk.exp();
         e / (1.0 + e)
     };
-    (gain.is_finite() && risk.is_finite()).then_some(Prediction { gain, risk })
+    (gain.is_finite() && risk.is_finite()).then_some(Prediction {
+        gain,
+        risk,
+        penalty: candidate::PENALTY,
+        threshold: candidate::THRESHOLD,
+    })
 }
 
 // The frozen tables serialize numeric inputs to twelve decimal places.
@@ -212,7 +260,7 @@ fn crop_rgb(
     height: usize,
     stride: usize,
     window: Window,
-) -> Result<Vec<u8>, RestoreError> {
+) -> Result<Vec<u8>, At<RestoreError>> {
     let mut out = Vec::new();
     crop_rgb_into(rgb, width, height, stride, window, &mut out)?;
     Ok(out)
@@ -225,10 +273,10 @@ fn crop_rgb_into(
     stride: usize,
     window: Window,
     out: &mut Vec<u8>,
-) -> Result<(), RestoreError> {
+) -> Result<(), At<RestoreError>> {
     let row_bytes = width
         .checked_mul(3)
-        .ok_or(RestoreError::UnsupportedPixels("router row size"))?;
+        .ok_or_else(|| at!(RestoreError::UnsupportedPixels("router row size")))?;
     let required = height
         .checked_sub(1)
         .and_then(|h| h.checked_mul(stride))
@@ -238,7 +286,9 @@ fn crop_rgb_into(
         || window.x + window.width > width
         || window.y + window.height > height
     {
-        return Err(RestoreError::UnsupportedPixels("router pixel geometry"));
+        return Err(at!(RestoreError::UnsupportedPixels(
+            "router pixel geometry"
+        )));
     }
     out.clear();
     out.reserve(window.width * window.height * 3);
@@ -256,7 +306,7 @@ fn coefficient_window(
     width: usize,
     height: usize,
     window: Window,
-) -> Result<crate::router_coefficients::Feats, RestoreError> {
+) -> Result<crate::router_coefficients::Feats, At<RestoreError>> {
     let mut selected = Vec::new();
     let mut scratch = crate::router_coefficients::CoeffRouterScratch::default();
     coefficient_window_with_scratch(
@@ -278,8 +328,12 @@ fn coefficient_window_with_scratch(
     window: Window,
     selected: &mut Vec<i16>,
     scratch: &mut crate::router_coefficients::CoeffRouterScratch,
-) -> Result<crate::router_coefficients::Feats, RestoreError> {
-    let error = || RestoreError::UnsupportedPixels("router coefficient geometry");
+) -> Result<crate::router_coefficients::Feats, At<RestoreError>> {
+    let error = || {
+        at!(RestoreError::UnsupportedPixels(
+            "router coefficient geometry"
+        ))
+    };
     if blocks_wide == 0
         || !coeffs.len().is_multiple_of(64)
         || !(coeffs.len() / 64).is_multiple_of(blocks_wide)
@@ -321,30 +375,46 @@ fn coefficient_window_with_scratch(
         .ok_or_else(error)
 }
 
-pub(crate) fn for_source_prepared_with_scratch(
+pub(crate) fn for_source_prepared_with_policy_and_scratch(
     legacy_gain: f32,
     recorded: bool,
     prepared: &mut dyn crate::source::Source,
+    policy: Option<&crate::model_file::RuntimePolicy>,
     scratch: &mut DecodedRouterScratch,
-) -> Result<Option<Prediction>, RestoreError> {
-    for_source_prepared_windows_with_scratch(
-        legacy_gain,
-        recorded,
-        prepared,
-        None,
-        predict_candidate,
-        scratch,
-    )
+    pulse: &dyn Pulse,
+) -> Result<Option<Prediction>, At<RestoreError>> {
+    match policy.and_then(|p| p.router.as_ref()) {
+        Some(router) => for_source_prepared_windows_with_scratch(
+            legacy_gain,
+            recorded,
+            prepared,
+            policy,
+            |n, c| predict_router(n, c, router),
+            scratch,
+            pulse,
+        ),
+        None => for_source_prepared_windows_with_scratch(
+            legacy_gain,
+            recorded,
+            prepared,
+            policy,
+            predict_candidate,
+            scratch,
+            pulse,
+        ),
+    }
 }
 
 fn for_source_prepared_windows_with_scratch(
     legacy_gain: f32,
     recorded: bool,
     prepared: &mut dyn crate::source::Source,
-    selected: Option<&[Window]>,
+    policy: Option<&crate::model_file::RuntimePolicy>,
     classify: impl Fn(&[f64; 37], &[&str; 3]) -> Option<Prediction>,
     scratch: &mut DecodedRouterScratch,
-) -> Result<Option<Prediction>, RestoreError> {
+    pulse: &dyn Pulse,
+) -> Result<Option<Prediction>, At<RestoreError>> {
+    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
     {
         let probe = prepared.info();
         if probe.dimensions.width.min(probe.dimensions.height) < 8
@@ -355,9 +425,9 @@ fn for_source_prepared_windows_with_scratch(
         }
     }
     if !definitions_match() {
-        return Err(RestoreError::UnsupportedModel(
+        return Err(at!(RestoreError::UnsupportedModel(
             "decoded router feature definitions changed",
-        ));
+        )));
     }
     prepared.prepare(crate::source::Needs {
         pixels: Some(crate::source::DecodeMode::Plain),
@@ -370,18 +440,16 @@ fn for_source_prepared_windows_with_scratch(
     let coefficients = prepared.coefficients_view()?;
     let plane = coefficients
         .first()
-        .ok_or(RestoreError::UnsupportedPixels("missing luma"))?;
+        .ok_or_else(|| at!(RestoreError::UnsupportedPixels("missing luma")))?;
     let (width, height) = (w as usize, h as usize);
     let stride = decoded.stride;
     let mut weakest: Option<Prediction> = None;
-    let default_windows;
-    let regions = if let Some(selected) = selected {
-        selected
-    } else {
-        default_windows = windows(width, height);
-        &default_windows
-    };
-    for &window in regions {
+    let regions = windows(width, height);
+    let graphic_threshold = policy.map_or(crate::calibration::GRAPHIC_ZERO_AC_THRESHOLD, |p| {
+        p.graphic_threshold
+    });
+    for &window in &*regions {
+        pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
         let offer_slice: &[u8] = if window.x == 0
             && window.y == 0
             && window.width == width
@@ -391,9 +459,11 @@ fn for_source_prepared_windows_with_scratch(
             let needed = width
                 .checked_mul(height)
                 .and_then(|n| n.checked_mul(3))
-                .ok_or(RestoreError::UnsupportedPixels("router row size"))?;
+                .ok_or_else(|| at!(RestoreError::UnsupportedPixels("router row size")))?;
             if rgb.len() < needed {
-                return Err(RestoreError::UnsupportedPixels("router pixel geometry"));
+                return Err(at!(RestoreError::UnsupportedPixels(
+                    "router pixel geometry"
+                )));
             }
             &rgb[..needed]
         } else {
@@ -406,7 +476,7 @@ fn for_source_prepared_windows_with_scratch(
             window.height as u32,
             &crate::chooser::chooser_request(),
         )
-        .map_err(|e| RestoreError::Decode(format!("router features: {e:?}")))?;
+        .map_err(|e| at!(RestoreError::Decode(format!("router features: {e:?}"))))?;
         let c = coefficient_window_with_scratch(
             plane.coeffs,
             plane.blocks_wide,
@@ -419,13 +489,15 @@ fn for_source_prepared_windows_with_scratch(
         let window_gain = if window.width == width && window.height == height {
             legacy_gain
         } else {
-            let content =
-                if c.zero_ac_blocks as f32 >= crate::calibration::GRAPHIC_ZERO_AC_THRESHOLD {
-                    crate::api::Content::Graphic
-                } else {
-                    crate::api::Content::Photographic
-                };
-            crate::api::estimate_gain_for(probe, Some(content))
+            let content = if c.zero_ac_blocks as f32 >= graphic_threshold {
+                crate::api::Content::Graphic
+            } else {
+                crate::api::Content::Photographic
+            };
+            policy.map_or_else(
+                || crate::api::estimate_gain_for(probe, Some(content)),
+                |p| p.gain(probe, Some(content)),
+            )
         };
         let mut numeric = [0.; 37];
         numeric[..13].copy_from_slice(&[
@@ -447,7 +519,7 @@ fn for_source_prepared_windows_with_scratch(
             *target = f64::from(
                 offer
                     .get(name)
-                    .ok_or(RestoreError::UnsupportedModel("missing router feature"))?
+                    .ok_or_else(|| at!(RestoreError::UnsupportedModel("missing router feature")))?
                     .float(),
             );
         }
@@ -469,7 +541,7 @@ fn for_source_prepared_windows_with_scratch(
             "420"
         };
         let prediction = classify(&numeric, &[family, scale, ss])
-            .ok_or(RestoreError::UnsupportedModel("non-finite router input"))?;
+            .ok_or_else(|| at!(RestoreError::UnsupportedModel("non-finite router input")))?;
         if weakest
             .as_ref()
             .is_none_or(|previous| prediction.score() < previous.score())

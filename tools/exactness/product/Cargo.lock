@@ -536,7 +536,9 @@ name = "zensr-micro"
 version = "0.0.1"
 dependencies = [
  "archmage",
+ "how-far",
  "magetypes",
+ "whereat",
 ]
 
 [[package]]

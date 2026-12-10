@@ -12,6 +12,8 @@
 
 #![forbid(unsafe_code)]
 
+whereat::define_at_crate_info!(path = "crates/zensr/");
+
 pub mod api;
 mod calibration;
 #[cfg(feature = "chooser")]
@@ -23,6 +25,7 @@ mod decoded_router_features;
 #[cfg(all(feature = "chooser", test))]
 mod decoded_router_model;
 pub mod jpegli_params;
+pub mod model_file;
 pub mod qtables;
 mod qtables_data;
 mod record;
@@ -30,6 +33,8 @@ mod record;
 mod router_coefficients;
 pub mod source;
 
+use how_far::Pulse;
+use whereat::{At, ResultAtExt, at};
 use zensr_micro::consist::{
     CoeffOrder, CoeffView, project_chroma_420_with_scratch, project_plane,
     rgb_to_ycbcr_planes_inplace, ycbcr_to_rgb_planes_inplace,
@@ -39,7 +44,12 @@ use zensr_micro::guards::guarded_merge_with_scratch;
 // Narrow, deliberate re-exports — the full micro modules are NOT part of
 // this crate's contract.
 pub use crate::api::{PixelsRef, RepairWorkspace, WorkspaceOutcome};
+pub use crate::model_file::ModelBundle;
+#[cfg(feature = "zenpixels")]
+pub use crate::source::{CODING_RGB8, CODING_RGBF32};
 pub use crate::source::{CoefficientsView, JpegDctBlocks};
+pub use how_far::{NoPulse, Stop, StopReason, Unstoppable};
+pub use whereat::At as Traced;
 pub use zensr_micro::adopted::{AdoptedModel, ModelSpace, ModelWorkspace};
 pub use zensr_micro::consist::{ChromaScratch, ProjectionConfig, ProjectionReport};
 pub use zensr_micro::decode_all_f16;
@@ -54,11 +64,15 @@ pub use zensr_micro::guards::{GuardConfig, GuardReport, GuardScratch};
 /// ">=0.8.4, <0.10" — string prefixes stay stable across that range where a
 /// `match` would not.
 pub fn policy_wants_auto(probe: &crate::source::JpegInfo) -> bool {
+    policy_wants_auto_at(probe, 9.5)
+}
+
+pub(crate) fn policy_wants_auto_at(probe: &crate::source::JpegInfo, max_quality: f32) -> bool {
     let fam = probe.encoder.as_str();
     let scale = probe.quality.scale.as_str();
     !fam.starts_with("Cjpegli")
         && (scale == "IjgQuality" || scale == "MozjpegQuality")
-        && probe.quality.value <= 9.5
+        && probe.quality.value <= max_quality
 }
 
 /// Family-conditional projection slack, calibrated 2026-07-25 on 1M luma
@@ -100,7 +114,7 @@ pub fn slack_for(probe: &crate::source::JpegInfo) -> f32 {
 /// Families measured to quantise by plain round-to-nearest, for which the
 /// tight 0.15 box is justified. Anything NOT on this list is treated as
 /// unknown by `slack_for`, which is the conservative direction.
-fn is_round_to_nearest_family(fam: &str) -> bool {
+pub(crate) fn is_round_to_nearest_family(fam: &str) -> bool {
     matches!(
         fam,
         "LibjpegTurbo" | "IjgFamily" | "ImageMagick" | "WindowsImaging" | "Photoshop"
@@ -154,29 +168,40 @@ pub(crate) fn chroma_full_of(probe: &crate::source::JpegInfo) -> Option<bool> {
 /// "conservative" caller restore MORE, which is why it is one function rather
 /// than two call sites.
 pub fn policy_high_q_identity_with_margin(probe: &crate::source::JpegInfo, margin: f32) -> bool {
+    policy_high_q_identity_with_gates(
+        probe,
+        margin,
+        [
+            calibration::GATE_IJG_420,
+            calibration::GATE_IJG_444,
+            calibration::GATE_MOZJPEG_420,
+            calibration::GATE_MOZJPEG_444,
+            calibration::GATE_DISTANCE_420,
+            calibration::GATE_DISTANCE_444,
+        ],
+    )
+}
+
+pub(crate) fn policy_high_q_identity_with_gates(
+    probe: &crate::source::JpegInfo,
+    margin: f32,
+    gates: [f32; 6],
+) -> bool {
     let _ = record::is_recorded(probe);
-    // String-spelling match for the same reason as `policy_wants_auto`: the
-    // probe enums are `#[non_exhaustive]` upstream and `zenjpeg::types` is not a
-    // public path, so the name is the stable handle across the version range.
     let full_chroma = probe.subsampling.as_str() == "S444";
     match probe.quality.scale.as_str() {
         "IjgQuality" | "MozjpegQuality" => {
             let mozjpeg = probe.encoder.as_str() == "Mozjpeg";
             let threshold = match (mozjpeg, full_chroma) {
-                (false, false) => calibration::GATE_IJG_420,
-                (false, true) => calibration::GATE_IJG_444,
-                (true, false) => calibration::GATE_MOZJPEG_420,
-                (true, true) => calibration::GATE_MOZJPEG_444,
+                (false, false) => gates[0],
+                (false, true) => gates[1],
+                (true, false) => gates[2],
+                (true, true) => gates[3],
             };
             probe.quality.value >= threshold - margin
         }
         "ButteraugliDistance" => {
-            probe.quality.value
-                <= (if full_chroma {
-                    calibration::GATE_DISTANCE_444
-                } else {
-                    calibration::GATE_DISTANCE_420
-                }) + margin
+            probe.quality.value <= (if full_chroma { gates[5] } else { gates[4] }) + margin
         }
         _ => false,
     }
@@ -214,6 +239,8 @@ pub struct RestoreConfig {
     pub threads: usize,
     /// Tile size for the model runner; 0 = auto.
     pub tile: usize,
+    pub(crate) deblock_max_quality: f32,
+    pub(crate) model_gates: Option<[f32; 6]>,
 }
 
 impl RestoreConfig {
@@ -251,6 +278,8 @@ impl Default for RestoreConfig {
             high_q_margin: 0.0,
             threads: 1,
             tile: 0,
+            deblock_max_quality: 9.5,
+            model_gates: None,
         }
     }
 }
@@ -307,6 +336,10 @@ pub enum RestoreError {
     UnsupportedModel(&'static str),
     /// The requested [`api::Budget`] tier has no weights loaded.
     TierNotLoaded,
+    /// Invalid, corrupted, or incompatible `.zensr` model container.
+    Model(String),
+    /// Cooperatively cancelled via `how-far`.
+    Stopped(how_far::StopReason),
 }
 
 impl core::fmt::Display for RestoreError {
@@ -319,6 +352,8 @@ impl core::fmt::Display for RestoreError {
             RestoreError::TierNotLoaded => {
                 write!(f, "no weights loaded for the requested budget tier")
             }
+            RestoreError::Model(e) => write!(f, "model container: {e}"),
+            RestoreError::Stopped(r) => write!(f, "stopped: {r}"),
         }
     }
 }
@@ -363,11 +398,13 @@ pub(crate) fn restore_prepared_into(
     skip_model: bool,
     prepared: &mut dyn source::Source,
     ws: &mut crate::api::RepairWorkspace,
-) -> Result<(), RestoreError> {
+    pulse: &dyn Pulse,
+) -> Result<(), At<RestoreError>> {
+    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
     if model.scale != 1 {
-        return Err(RestoreError::UnsupportedModel(
+        return Err(at!(RestoreError::UnsupportedModel(
             "restore_jpeg is the x1 pipeline",
-        ));
+        )));
     }
 
     // Reset reusable RestoreReport fields in place without reallocating capacity.
@@ -394,11 +431,15 @@ pub(crate) fn restore_prepared_into(
             .quality_scale
             .push_str(probe.quality.scale.as_str());
         ws.restore_report.chroma_full = chroma_full_of(probe);
-        let want_auto = !skip_model && cfg.deblock_policy && policy_wants_auto(probe);
+        let want_auto = !skip_model
+            && cfg.deblock_policy
+            && policy_wants_auto_at(probe, cfg.deblock_max_quality);
         ws.restore_report.used_deblock_auto = want_auto;
-        let skip_high_q = skip_model
-            || (cfg.high_q_identity
-                && policy_high_q_identity_with_margin(probe, cfg.high_q_margin));
+        let high_q = match cfg.model_gates {
+            Some(gates) => policy_high_q_identity_with_gates(probe, cfg.high_q_margin, gates),
+            None => policy_high_q_identity_with_margin(probe, cfg.high_q_margin),
+        };
+        let skip_high_q = skip_model || (cfg.high_q_identity && high_q);
         let pcfg = match cfg.projection {
             Projection::Off => None,
             Projection::Auto => Some(
@@ -415,22 +456,26 @@ pub(crate) fn restore_prepared_into(
     } else {
         source::DecodeMode::Plain
     };
-    prepared.prepare(source::Needs {
-        pixels: Some(mode),
-        coefficients: false,
-    })?;
-    let dec = prepared.pixels(mode)?;
+    prepared
+        .prepare(source::Needs {
+            pixels: Some(mode),
+            coefficients: false,
+        })
+        .at()?;
+    let dec = prepared.pixels(mode).at()?;
     let (w32, h32) = dec.dimensions();
     let (w, h) = (w32 as usize, h32 as usize);
     if w == 0 || h == 0 {
-        return Err(RestoreError::UnsupportedPixels("empty RGB geometry"));
+        return Err(at!(RestoreError::UnsupportedPixels("empty RGB geometry")));
     }
     let px = dec.data;
     let required = (h - 1)
         .checked_mul(dec.stride)
         .and_then(|n| n.checked_add(w * 3));
     if dec.stride < w * 3 || required.is_none_or(|n| n > px.len()) {
-        return Err(RestoreError::UnsupportedPixels("expected strided RGB8"));
+        return Err(at!(RestoreError::UnsupportedPixels(
+            "expected strided RGB8"
+        )));
     }
     let plane = w * h;
     let total = 3 * plane;
@@ -454,6 +499,8 @@ pub(crate) fn restore_prepared_into(
         return Ok(());
     }
 
+    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
+
     // 3. model space: YCbCr-native models run directly in the space where
     // quantization happened (S5b); RGB models keep the legacy path.
     let ycbcr_native = model.space() == ModelSpace::Ycbcr;
@@ -463,15 +510,19 @@ pub(crate) fn restore_prepared_into(
 
     // 4. guarded model (guard anchors in the model's own space)
     ws.buf_b.resize(total, 0.0);
-    model.upscale_tiled_into(
-        &ws.buf_a[..total],
-        h,
-        w,
-        cfg.threads,
-        cfg.tile,
-        &mut ws.buf_b[..total],
-        &mut ws.model_ws,
-    );
+    model
+        .upscale_tiled_with_pulse(
+            &ws.buf_a[..total],
+            h,
+            w,
+            cfg.threads,
+            cfg.tile,
+            &mut ws.buf_b[..total],
+            &mut ws.model_ws,
+            pulse,
+        )
+        .map_err_at(RestoreError::Stopped)?;
+    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
     ws.restore_report.guard = guarded_merge_with_scratch(
         &mut ws.buf_b[..total],
         &ws.buf_a[..total],
@@ -489,11 +540,14 @@ pub(crate) fn restore_prepared_into(
         rgb_to_ycbcr_planes_inplace(&mut ws.buf_b[..total], plane);
     }
     if let Some(pcfg) = pcfg {
-        prepared.prepare(source::Needs {
-            pixels: None,
-            coefficients: true,
-        })?;
-        let coeffs = prepared.coefficients_view()?;
+        pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
+        prepared
+            .prepare(source::Needs {
+                pixels: None,
+                coefficients: true,
+            })
+            .at()?;
+        let coeffs = prepared.coefficients_view().at()?;
         // Only geometries whose color model we know: 1 (grayscale luma) or 3
         // (YCbCr). 4-component (Adobe CMYK/YCCK) coefficients do NOT live in
         // the YCbCr space we reconstruct here — skip projection entirely.
@@ -504,6 +558,7 @@ pub(crate) fn restore_prepared_into(
             .enumerate()
             .take(if projectable { 3 } else { 0 })
         {
+            pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
             let Some(qt) = coeffs.quant_table_natural(comp.quant_table_idx) else {
                 continue;
             };

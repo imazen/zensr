@@ -1,67 +1,85 @@
-//! zenpixels entry points: borrowed [`PixelSlice`] in (stride-aware), owned
-//! [`PixelBuffer`] out. Interleaved RGB f32 (`RGBF32` / `RGBF32_LINEAR`);
-//! the input's descriptor (and thus colorimetry tag) is carried to the output.
+//! zenpixels 0.6 entry points: borrowed [`PixelView`] in (stride-aware), owned
+//! [`PixelBuf`] out. Interleaved RGB f32 (`SampleLayout::RGBF32`); the input's
+//! [`PixelFormat`] (and thus colorimetry tag) is carried to the output.
 //!
 //! De/re-interleave happens at the staging boundary that already exists for
 //! tiling, so strided input costs nothing extra versus tightly-packed input.
 
-use crate::tiled::spanf_x4_tiled;
+use crate::tiled::spanf_x4_tiled_with_pulse;
 use crate::SpanfModel;
 use archmage::prelude::*;
-use zenpixels::{At, BufferError, PixelBuffer, PixelDescriptor, PixelSlice};
+use how_far::{NoPulse, Pulse, StopReason};
+use whereat::{at, At, ResultAtExt};
+use zenpixels::{BufferError, PixelBuf, PixelFormat, PixelView, PixelViewMut, SampleLayout};
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PxError {
-    /// Only RGBF32 / RGBF32_LINEAR interleaved input is supported (v1).
-    UnsupportedFormat(PixelDescriptor),
+    /// Only interleaved RGB f32 (`SampleLayout::RGBF32`) input is supported.
+    UnsupportedFormat(PixelFormat),
     /// Zero-sized input.
     EmptyInput,
     /// Output allocation failed.
-    Alloc(At<BufferError>),
+    Alloc(BufferError),
+    /// Cancelled cooperatively via `how-far`.
+    Stopped(StopReason),
 }
 
 impl core::fmt::Display for PxError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            PxError::UnsupportedFormat(d) => {
+            PxError::UnsupportedFormat(fmt) => {
                 write!(
                     f,
-                    "unsupported pixel format {d:?}; need RGBF32 or RGBF32_LINEAR"
+                    "unsupported pixel format {fmt:?}; need SampleLayout::RGBF32"
                 )
             }
             PxError::EmptyInput => write!(f, "empty input"),
             PxError::Alloc(e) => write!(f, "output allocation failed: {e}"),
+            PxError::Stopped(r) => write!(f, "stopped: {r}"),
         }
     }
 }
 
 impl std::error::Error for PxError {}
 
-fn supported(d: PixelDescriptor) -> bool {
-    d == PixelDescriptor::RGBF32 || d == PixelDescriptor::RGBF32_LINEAR
+fn supported(fmt: &PixelFormat) -> bool {
+    fmt.layout() == SampleLayout::RGBF32
 }
 
-/// SPANF x4 upscale of a borrowed, possibly strided RGB-f32 [`PixelSlice`]
-/// into a new owned [`PixelBuffer`] (4x width, 4x height, same descriptor).
+/// SPANF x4 upscale of a borrowed, possibly strided RGB-f32 [`PixelView`]
+/// into a new owned [`PixelBuf`] (4x width, 4x height, same [`PixelFormat`]).
 ///
 /// `threads >= 1`; `tile == 0` selects the measured default (128).
 pub fn spanf_x4_px(
     model: &SpanfModel,
-    src: &PixelSlice<'_>,
+    src: &PixelView<'_>,
     threads: usize,
     tile: usize,
-) -> Result<PixelBuffer, PxError> {
-    let d = src.descriptor();
-    if !supported(d) {
-        return Err(PxError::UnsupportedFormat(d));
+) -> Result<PixelBuf, At<PxError>> {
+    spanf_x4_px_with_pulse(model, src, threads, tile, &NoPulse).at()
+}
+
+/// SPANF x4 upscale with cooperative `how-far` cancellation and per-tile progress.
+pub fn spanf_x4_px_with_pulse(
+    model: &SpanfModel,
+    src: &PixelView<'_>,
+    threads: usize,
+    tile: usize,
+    pulse: &dyn Pulse,
+) -> Result<PixelBuf, At<PxError>> {
+    pulse.check().map_err(|r| at!(PxError::Stopped(r)))?;
+    let fmt = src.format();
+    if !supported(fmt) {
+        return Err(at!(PxError::UnsupportedFormat(fmt.clone())));
     }
-    let (w, h) = (src.width() as usize, src.rows() as usize);
+    let (w, h) = (src.width() as usize, src.height() as usize);
     if w == 0 || h == 0 {
-        return Err(PxError::EmptyInput);
+        return Err(at!(PxError::EmptyInput));
     }
 
-    // De-interleave (strided rows -> planar NCHW). PixelSlice guarantees each
-    // row start is aligned for the channel type, so the f32 cast is safe.
+    // De-interleave (strided rows -> planar NCHW). PixelView guarantees each
+    // row start is aligned for SampleLayout::RGBF32 (4-byte f32 alignment).
     let plane = h * w;
     let mut planar = vec![0.0f32; 3 * plane];
     attuned!(
@@ -76,13 +94,15 @@ pub fn spanf_x4_px(
         ]
     );
 
-    let out_planar = spanf_x4_tiled(model, &planar, h, w, threads, tile);
+    let out_planar = spanf_x4_tiled_with_pulse(model, &planar, h, w, threads, tile, pulse)
+        .map_err_at(PxError::Stopped)?;
 
-    // Re-interleave into an owned buffer with the same descriptor.
+    // Re-interleave into an owned buffer carrying the input's exact PixelFormat.
     let (oh, ow) = (4 * h, 4 * w);
-    let mut buf = PixelBuffer::try_new(ow as u32, oh as u32, d).map_err(PxError::Alloc)?;
+    let mut buf =
+        PixelBuf::new_raw_zeroed(ow as u32, oh as u32, fmt.clone()).map_err_at(PxError::Alloc)?;
     {
-        let mut view = buf.rows_mut(0, oh as u32);
+        let mut view = buf.as_view_mut();
         attuned!(
             interleave_rgb_rows(&out_planar, &mut view, ow, oh),
             [
@@ -103,7 +123,7 @@ macro_rules! define_px_kernels {
         mod $modname {
             use magetypes::simd::backends::$bnd as Backend;
             use magetypes::simd::generic::$vec as V;
-            use zenpixels::{PixelSlice, PixelSliceMut};
+            use zenpixels::{PixelView, PixelViewMut};
 
             const W: usize = $w;
             const W3: usize = $w3;
@@ -111,7 +131,7 @@ macro_rules! define_px_kernels {
             #[inline(always)]
             pub(crate) fn deinterleave_rgb_rows<T: Backend>(
                 token: T,
-                src: &PixelSlice<'_>,
+                src: &PixelView<'_>,
                 planar: &mut [f32],
                 w: usize,
                 h: usize,
@@ -150,7 +170,7 @@ macro_rules! define_px_kernels {
             pub(crate) fn interleave_rgb_rows<T: Backend>(
                 token: T,
                 planar: &[f32],
-                view: &mut PixelSliceMut<'_>,
+                view: &mut PixelViewMut<'_>,
                 ow: usize,
                 oh: usize,
             ) {
@@ -199,17 +219,11 @@ mod sealed {
     use super::*;
 
     pub(crate) trait PxTier: Copy {
-        fn deinterleave_rgb_rows(
-            self,
-            src: &PixelSlice<'_>,
-            planar: &mut [f32],
-            w: usize,
-            h: usize,
-        );
+        fn deinterleave_rgb_rows(self, src: &PixelView<'_>, planar: &mut [f32], w: usize, h: usize);
         fn interleave_rgb_rows(
             self,
             planar: &[f32],
-            view: &mut zenpixels::PixelSliceMut<'_>,
+            view: &mut PixelViewMut<'_>,
             ow: usize,
             oh: usize,
         );
@@ -222,7 +236,7 @@ mod sealed {
                 #[inline(always)]
                 fn deinterleave_rgb_rows(
                     self,
-                    src: &PixelSlice<'_>,
+                    src: &PixelView<'_>,
                     planar: &mut [f32],
                     w: usize,
                     h: usize,
@@ -233,7 +247,7 @@ mod sealed {
                 fn interleave_rgb_rows(
                     self,
                     planar: &[f32],
-                    view: &mut zenpixels::PixelSliceMut<'_>,
+                    view: &mut PixelViewMut<'_>,
                     ow: usize,
                     oh: usize,
                 ) {
@@ -262,7 +276,7 @@ mod sealed {
 #[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
 fn deinterleave_rgb_rows(
     token: Token,
-    src: &PixelSlice<'_>,
+    src: &PixelView<'_>,
     planar: &mut [f32],
     w: usize,
     h: usize,
@@ -274,7 +288,7 @@ fn deinterleave_rgb_rows(
 fn interleave_rgb_rows(
     token: Token,
     planar: &[f32],
-    view: &mut zenpixels::PixelSliceMut<'_>,
+    view: &mut PixelViewMut<'_>,
     ow: usize,
     oh: usize,
 ) {
@@ -284,13 +298,15 @@ fn interleave_rgb_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tiled::spanf_x4_tiled;
+    use zenpixels::formats;
 
     #[test]
     fn strided_rgb_f32_deinterleave_reinterleave_bit_exact() {
         let w = 19usize;
         let h = 11usize;
         let row_floats = w * 3;
-        let stride_floats = row_floats + 9; // non-packed stride in floats (multiple of 1 f32, aligned bytes)
+        let stride_floats = row_floats + 9; // non-packed stride in floats
         let stride_bytes = stride_floats * 4;
         let mut src_floats = vec![f32::NAN; h * stride_floats];
         for y in 0..h {
@@ -302,12 +318,12 @@ mod tests {
             }
         }
         let src_bytes: &[u8] = bytemuck::cast_slice(&src_floats);
-        let slice = PixelSlice::new(
+        let slice = PixelView::new(
             src_bytes,
             w as u32,
             h as u32,
             stride_bytes,
-            PixelDescriptor::RGBF32_LINEAR,
+            &formats::RGBF32_LINEAR,
         )
         .unwrap();
 
@@ -329,7 +345,7 @@ mod tests {
         let ref_out_planar = spanf_x4_tiled(&model, &ref_planar, h, w, 1, 0);
         let (ow, oh) = (4 * w, 4 * h);
         let oplane = ow * oh;
-        let view = out.rows(0, oh as u32);
+        let view = out.as_view();
         for y in 0..oh {
             let got: &[f32] = bytemuck::cast_slice(view.row(y as u32));
             for x in 0..ow {
