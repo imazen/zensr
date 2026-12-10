@@ -13,8 +13,10 @@
 
 use crate::simd::forward_dispatch;
 use crate::{Scratch, SpanfModel};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use how_far::{NoPulse, ProgressExt, Pulse, StopReason};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+use whereat::{at, At};
 
 /// Receptive-field radius of the whole net (16 chained 3x3 convs).
 pub const HALO: usize = 16;
@@ -32,9 +34,25 @@ pub fn spanf_x4_tiled(
     threads: usize,
     tile: usize,
 ) -> Vec<f32> {
+    spanf_x4_tiled_with_pulse(model, input, h, w, threads, tile, &NoPulse)
+        .expect("NoPulse never cancels")
+}
+
+/// Multithreaded tiled x4 upscale with cooperative `how-far` cancellation and
+/// per-tile progress reporting.
+pub fn spanf_x4_tiled_with_pulse(
+    model: &SpanfModel,
+    input: &[f32],
+    h: usize,
+    w: usize,
+    threads: usize,
+    tile: usize,
+    pulse: &dyn Pulse,
+) -> Result<Vec<f32>, At<StopReason>> {
     assert_eq!(input.len(), 3 * h * w);
     let tile = if tile == 0 { 128 } else { tile };
     assert!(tile >= 32, "tile must be >= 32");
+    pulse.check().map_err(|r| at!(r))?;
     let (oh, ow) = (4 * h, 4 * w);
     let tiles_x = w.div_ceil(tile);
     let tiles_y = h.div_ceil(tile);
@@ -43,12 +61,29 @@ pub fn spanf_x4_tiled(
 
     let out = Mutex::new(vec![0.0f32; 3 * oh * ow]);
     let next = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let stop_err: Mutex<Option<At<StopReason>>> = Mutex::new(None);
+
+    let record_stop = |reason: StopReason| {
+        cancelled.store(true, Ordering::Relaxed);
+        let mut slot = stop_err.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(at!(reason));
+        }
+    };
 
     let run_worker = || {
         let mut scratch: Option<(usize, usize, Scratch)> = None;
         let mut ext_in: Vec<f32> = Vec::new();
         let mut tile_out: Vec<f32> = Vec::new();
         loop {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(reason) = pulse.check() {
+                record_stop(reason);
+                break;
+            }
             let idx = next.fetch_add(1, Ordering::Relaxed);
             if idx >= n_tiles {
                 break;
@@ -99,6 +134,11 @@ pub fn spanf_x4_tiled(
                     guard[c * oh * ow + (y0 * 4 + y) * ow + x0 * 4..][..cw].copy_from_slice(src);
                 }
             }
+            drop(guard);
+            if let Err(reason) = pulse.step(1) {
+                record_stop(reason);
+                break;
+            }
         }
     };
 
@@ -111,5 +151,11 @@ pub fn spanf_x4_tiled(
             }
         });
     }
-    out.into_inner().unwrap()
+    if let Some(err) = stop_err
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+    {
+        return Err(err);
+    }
+    Ok(out.into_inner().unwrap_or_else(PoisonError::into_inner))
 }

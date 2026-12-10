@@ -70,13 +70,12 @@ The 136-case RGB8 comparison and identity ICC fixtures do not establish those
 missing paths. Do not merge the conflicting historical branch merely to close it.
 
 The preview intentionally pins zenjpeg `06d0e6f4` and engine `0bb29cf6`.
-The compatibility/model-container path still pins historical zenjpeg `24b6d3fb`.
+The compatibility/model-container path still pins historical zenjpeg `d566cba7`.
 Neither pin tracks current zenjpeg main. See [the dependency graph](PRODUCTION_DEPENDENCIES.md)
-and [API boundaries](API.md). Container loading has not migrated into the new
-codec-independent engine. The independently pinned local/Git micro crates
-also have distinct Cargo type identities; align sources or provide an explicit
-bridge before sharing loaded models across these APIs. No release is implied
-by the documentation.
+and [API boundaries](API.md). Single-file `.zensr` container loading
+(`zensr::ModelBundle`), `whereat` traced errors, `how-far` cooperative
+cancellation, and `zenpixels 0.6` carriers now live in the codec-independent
+`zensr` crate. No release is implied by the documentation.
 
 ## Quality and publication limits
 

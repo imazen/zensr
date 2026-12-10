@@ -56,7 +56,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 use zensr_bench::*;
 use zensr_micro::consist::ZIGZAG_TO_NATURAL;
@@ -981,7 +981,10 @@ fn main() {
             s.spawn(move || {
                 std::fs::create_dir_all(&td).unwrap();
                 loop {
-                    let task = { tasks.lock().unwrap().pop_front() };
+                    let task = tasks
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .pop_front();
                     let Some(task) = task else { break };
                     // Display path relative to whichever corpus root was used,
                     // rather than a hardcoded one (was "/mnt/v/imazen-26",

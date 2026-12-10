@@ -1,6 +1,23 @@
 //! Codec-supplied samples and coefficient views. This crate never decodes JPEG.
 use crate::RestoreError;
 use std::fmt;
+use whereat::At;
+
+/// Color-unspecified 8-bit RGB format (`SampleLayout::RGB8`, `ColorSpace::Untagged`)
+/// representing JPEG coding-space RGB samples prior to ICC conversion.
+#[cfg(feature = "zenpixels")]
+pub static CODING_RGB8: zenpixels::PixelFormat = zenpixels::PixelFormat::new_const(
+    zenpixels::SampleLayout::RGB8,
+    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+);
+
+/// Color-unspecified 32-bit float RGB format (`SampleLayout::RGBF32`, `ColorSpace::Untagged`)
+/// representing JPEG coding-space RGB samples prior to ICC conversion.
+#[cfg(feature = "zenpixels")]
+pub static CODING_RGBF32: zenpixels::PixelFormat = zenpixels::PixelFormat::new_const(
+    zenpixels::SampleLayout::RGBF32,
+    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+);
 
 /// Stable codec classification spelling; Debug intentionally preserves the measured category.
 #[derive(Clone, PartialEq, Eq)]
@@ -321,67 +338,48 @@ impl<'a> EncodedRgb8<'a> {
         (self.width, self.height)
     }
 
-    /// Borrow any 8-bit 3-channel RGB [`zenpixels::PixelSlice`] as a zero-copy
-    /// strided [`EncodedRgb8`].
+    /// Borrow any single-slab 8-bit 3-channel RGB [`zenpixels::PixelView`] as a
+    /// zero-copy strided [`EncodedRgb8`].
     ///
     /// Note that `zensr` operates in the JPEG's coding RGB space before ICC
-    /// conversion; any colorimetry descriptor attached to `slice` is the
-    /// caller/codec's responsibility to preserve across restoration.
+    /// conversion; any colorimetry attached to `view` is the caller/codec's
+    /// responsibility to preserve across restoration.
     #[cfg(feature = "zenpixels")]
-    pub fn from_pixel_slice<P>(slice: zenpixels::PixelSlice<'a, P>) -> Result<Self, &'static str> {
-        let desc = slice.descriptor();
-        if desc.channel_type() != zenpixels::ChannelType::U8
-            || desc.layout() != zenpixels::ChannelLayout::Rgb
-        {
-            return Err("EncodedRgb8 requires an 8-bit 3-channel RGB PixelSlice");
+    pub fn from_pixel_view(view: zenpixels::PixelView<'a>) -> Result<Self, &'static str> {
+        if view.format().layout() != zenpixels::SampleLayout::RGB8 {
+            return Err("EncodedRgb8 requires an 8-bit 3-channel RGB PixelView");
         }
+        let (data, stride) = view
+            .as_strided()
+            .ok_or("EncodedRgb8 requires a contiguous single-band strided PixelView")?;
         Ok(Self {
-            data: slice.as_strided_bytes(),
-            width: slice.width(),
-            height: slice.rows(),
-            stride: slice.stride(),
+            data,
+            width: view.width(),
+            height: view.height(),
+            stride,
         })
     }
 }
 
 #[cfg(feature = "zenpixels")]
-impl<'a> From<zenpixels::PixelSlice<'a, rgb::Rgb<u8>>> for EncodedRgb8<'a> {
-    fn from(slice: zenpixels::PixelSlice<'a, rgb::Rgb<u8>>) -> Self {
-        Self {
-            data: slice.as_strided_bytes(),
-            width: slice.width(),
-            height: slice.rows(),
-            stride: slice.stride(),
-        }
-    }
-}
-
-#[cfg(feature = "zenpixels")]
-impl<'a> TryFrom<zenpixels::PixelSlice<'a>> for EncodedRgb8<'a> {
+impl<'a> TryFrom<zenpixels::PixelView<'a>> for EncodedRgb8<'a> {
     type Error = &'static str;
 
-    fn try_from(slice: zenpixels::PixelSlice<'a>) -> Result<Self, Self::Error> {
-        Self::from_pixel_slice(slice)
+    fn try_from(view: zenpixels::PixelView<'a>) -> Result<Self, Self::Error> {
+        Self::from_pixel_view(view)
     }
 }
 
-/// Converts [`EncodedRgb8`] into a type-erased [`zenpixels::PixelSlice`] tagged
-/// with [`zenpixels::PixelDescriptor::RGB8`] (`TransferFunction::Unknown`),
-/// reflecting that [`EncodedRgb8`] holds coding-space RGB samples prior to ICC
-/// conversion rather than guaranteed sRGB.
+/// Converts [`EncodedRgb8`] into a [`zenpixels::PixelView`] tagged with
+/// [`CODING_RGB8`] (`ColorSpace::Untagged`), reflecting that [`EncodedRgb8`]
+/// holds coding-space RGB samples prior to ICC conversion rather than
+/// guaranteed sRGB.
 #[cfg(feature = "zenpixels")]
-impl<'a> TryFrom<EncodedRgb8<'a>> for zenpixels::PixelSlice<'a> {
-    type Error = zenpixels::BufferError;
+impl<'a> TryFrom<EncodedRgb8<'a>> for zenpixels::PixelView<'a> {
+    type Error = At<zenpixels::BufferError>;
 
     fn try_from(rgb: EncodedRgb8<'a>) -> Result<Self, Self::Error> {
-        zenpixels::PixelSlice::new(
-            rgb.data,
-            rgb.width,
-            rgb.height,
-            rgb.stride,
-            zenpixels::PixelDescriptor::RGB8,
-        )
-        .map_err(|e| e.decompose().0)
+        zenpixels::PixelView::new(rgb.data, rgb.width, rgb.height, rgb.stride, &CODING_RGB8)
     }
 }
 
@@ -398,16 +396,16 @@ pub struct Needs {
 /// The codec owns parsing, allocation limits and decoding. The engine owns all repair policy.
 pub trait Source {
     fn info(&self) -> &JpegInfo;
-    fn prepare(&mut self, needs: Needs) -> Result<(), RestoreError>;
-    fn pixels(&self, mode: DecodeMode) -> Result<EncodedRgb8<'_>, RestoreError>;
-    fn coefficients(&self) -> Result<Coefficients<'_>, RestoreError>;
+    fn prepare(&mut self, needs: Needs) -> Result<(), At<RestoreError>>;
+    fn pixels(&self, mode: DecodeMode) -> Result<EncodedRgb8<'_>, At<RestoreError>>;
+    fn coefficients(&self) -> Result<Coefficients<'_>, At<RestoreError>>;
 
     /// Return a stack-borrowed view of up to 4 component coefficient planes
     /// without allocating a per-call `Vec` when overridden by the codec.
     ///
     /// The default implementation delegates to [`Source::coefficients`] for
     /// full backwards compatibility with existing `Source` implementations.
-    fn coefficients_view(&self) -> Result<CoefficientsView<'_>, RestoreError> {
+    fn coefficients_view(&self) -> Result<CoefficientsView<'_>, At<RestoreError>> {
         let coeffs = self.coefficients()?;
         Ok(CoefficientsView::from_coefficients(&coeffs))
     }
