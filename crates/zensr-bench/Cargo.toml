@@ -15,18 +15,14 @@ zensr-micro = { path = "../zensr-micro", features = ["internals"] }
 # `chooser` pulls zenanalyze in — needed by content_probe, which measures the
 # chooser against the coefficient-domain detector.
 zensr-zenjpeg = { path = "../zensr-zenjpeg", features = ["chooser"] }
-zenpixels = ">=0.2.14, <0.3.0" # the zenpng 0.1 line; pixelbuffer_to_rgb8 takes its PixelBuffer
+zenpixels = "0.6.0"
 zenpng = "0.2.0"
-# Pin the APP10 encode-record implementation used by restoration/calibration.
-# Root patches below supply this revision's zencodec/zenpixels graph.
-zenjpeg = { git = "https://github.com/imazen/zenjpeg", rev = "d566cba713522689c4940da7d24caeb09b01d05c" }
+zenjpeg = "0.9.1"
 # HEIC decode for the clean-reference corpus: 90 of the corpus's photographic
 # sources are HEIC, and they are the CHEAP clean references — decode and they
-# are pristine, no downscale-to-pristine treatment needed. Git-pinned because
-# the API used here (`DecoderConfig::decode(.., PixelLayout::Rgb8)`) is 0.2.0
-# and crates.io is still on 0.1.6; drop the pin when 0.2 publishes.
+# are pristine, no downscale-to-pristine treatment needed.
 # The default feature set is empty by design — a backend must be named.
-heic = { git = "https://github.com/imazen/heic", rev = "9e7f75617fb1e62e642ee34ee1ac21a5f068ab51", default-features = false, features = ["backend-rust", "std"] }
+heic = { version = "0.2.1", default-features = false, features = ["backend-rust", "std"] }
 zenresize = "0.4.0"
 fast-ssim2 = "0.10.1"
 butteraugli = "0.10.0"

@@ -15,9 +15,10 @@ pub(crate) fn current_entry(probe: &JpegProbe) -> Option<&EncodeEntry> {
 /// - Robidoux tables: the dial becomes the libjpeg quality that generated
 ///   them (`Quality::for_mozjpeg_tables`), family `Mozjpeg` — zenjpeg's
 ///   mozjpeg presets also trellis, so the mozjpeg slack is the right box.
-/// - jpegli-lineage tables (`Jpegli`, `JpegliSharedChroma`): the dial becomes
-///   the butteraugli distance the encoder targeted (`Quality::to_distance`),
-///   family left as the fingerprint says (`Cjpegli*`, which it already does).
+/// - jpegli-lineage and zen tables (`Jpegli`, `JpegliSharedChroma`, `Zen`,
+///   `ZenSharedChroma`): the dial becomes the butteraugli distance the encoder
+///   targeted (`Quality::to_distance`), family `CjpegliYcbcr` if fingerprinting
+///   fell back to `Unknown`.
 /// - `Custom`, `PiecewiseV4`, `GlassaLowBpp`, or a dial on the zensim scale:
 ///   the tables themselves remain the best estimate; untouched.
 pub(crate) fn apply_record(probe: &mut JpegProbe) -> bool {
@@ -41,7 +42,13 @@ pub(crate) fn apply_record(probe: &mut JpegProbe) -> bool {
             };
             true
         }
-        TableSource::Jpegli | TableSource::JpegliSharedChroma => {
+        TableSource::Jpegli
+        | TableSource::JpegliSharedChroma
+        | TableSource::Zen
+        | TableSource::ZenSharedChroma => {
+            if matches!(probe.encoder, EncoderFamily::Unknown) {
+                probe.encoder = EncoderFamily::CjpegliYcbcr;
+            }
             probe.quality = QualityEstimate {
                 value: dial.to_distance(),
                 scale: QualityScale::ButteraugliDistance,

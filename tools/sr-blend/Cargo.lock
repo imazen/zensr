@@ -187,6 +187,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "garb"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ce29d5e0ef3d0073d8925ac410f010313e7a402436b0cbbf7e42eec95f751c1"
+dependencies = [
+ "archmage",
+]
+
+[[package]]
 name = "how-far"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -241,6 +250,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "linear-srgb"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f0875925502bc058e2420f09a1bf5ec90f27f73837e8ba8f485c999f3933729"
+dependencies = [
+ "archmage",
+ "magemath",
+ "magetypes",
+ "num-traits",
+]
+
+[[package]]
 name = "lz4_flex"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -251,6 +272,16 @@ name = "lz4_flex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
+
+[[package]]
+name = "magemath"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62f25cb4021b6804927a86171a7263361f19bfce90440967c712c042ce444780"
+dependencies = [
+ "archmage",
+ "magetypes",
+]
 
 [[package]]
 name = "magetypes"
@@ -264,9 +295,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "num-traits"
@@ -473,21 +504,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
-name = "ultrahdr-core"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af411a89dd994324c442cea3fa0ded10aac0550cadb9a5cb2ba03c9596a4ed05"
-dependencies = [
- "bytemuck",
- "enough",
- "linear-srgb",
- "thiserror",
- "whereat",
- "zencodec 0.1.26",
- "zenpixels 0.2.16",
-]
-
-[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -531,15 +547,15 @@ dependencies = [
 [[package]]
 name = "zencodec"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=61fb96f1c8c89d4c8d2210eed8679372d66f8aa7#61fb96f1c8c89d4c8d2210eed8679372d66f8aa7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dab4e272f3da44a1570399832108007da33b25651b5ede25f52aaeb0cd4b8848"
 dependencies = [
- "almost-enough",
+ "bytemuck",
  "enough",
  "how-far",
- "libm",
  "spin",
  "whereat",
- "zenpixels 0.3.1",
+ "zenpixels 0.6.0",
 ]
 
 [[package]]
@@ -555,39 +571,40 @@ dependencies = [
 
 [[package]]
 name = "zenjpeg"
-version = "0.9.0"
-source = "git+https://github.com/imazen/zenjpeg?rev=d566cba713522689c4940da7d24caeb09b01d05c#d566cba713522689c4940da7d24caeb09b01d05c"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8125357ed4192cfda7bd2bdc5ce17e034b6fb9812f6e134c3c8dbe2e83bdad4"
 dependencies = [
  "aligned-vec",
  "archmage",
  "bytemuck",
  "enough",
- "garb",
+ "garb 0.3.0",
  "how-far",
  "imgref",
- "linear-srgb",
+ "linear-srgb 0.7.1",
  "magetypes",
  "memchr",
  "rgb",
  "safe_unaligned_simd",
  "thiserror",
  "tinyvec",
- "ultrahdr-core",
  "whereat",
  "zencodec 0.2.0",
  "zenmeta",
- "zenpixels 0.3.1",
+ "zenpixels 0.6.0",
  "zenyuv",
 ]
 
 [[package]]
 name = "zenmeta"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zencodec?rev=61fb96f1c8c89d4c8d2210eed8679372d66f8aa7#61fb96f1c8c89d4c8d2210eed8679372d66f8aa7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f48f9eb3cc5b843c3fdb6186e3fb06b4f08f602c94a7d6d5d1fff0c971afe0f7"
 dependencies = [
  "roxmltree",
  "zencodec 0.2.0",
- "zenpixels 0.3.1",
+ "zenpixels 0.6.0",
 ]
 
 [[package]]
@@ -604,8 +621,9 @@ dependencies = [
 
 [[package]]
 name = "zenpixels"
-version = "0.3.1"
-source = "git+https://github.com/imazen/zenpixels?rev=e5112d5f0070aa7dda0d376bb867d3cdd1626410#e5112d5f0070aa7dda0d376bb867d3cdd1626410"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f655a3e7017a7ea205a3cf821c94273d81b5297b41c7ebfb7541e29aa800f6e"
 dependencies = [
  "bytemuck",
  "imgref",
@@ -621,9 +639,9 @@ checksum = "cf516a64a98f08fa2aa19e86f1389e49894f750441044d65369687cf88a1b8dd"
 dependencies = [
  "archmage",
  "bytemuck",
- "garb",
+ "garb 0.2.8",
  "libm",
- "linear-srgb",
+ "linear-srgb 0.6.12",
  "lz4_flex 0.13.1",
  "magetypes",
  "once_cell",
@@ -644,7 +662,7 @@ dependencies = [
  "bytemuck",
  "enough",
  "imgref",
- "linear-srgb",
+ "linear-srgb 0.6.12",
  "memchr",
  "rgb",
  "safe_unaligned_simd",
@@ -677,7 +695,7 @@ dependencies = [
  "archmage",
  "imgref",
  "libm",
- "linear-srgb",
+ "linear-srgb 0.6.12",
  "magetypes",
  "rgb",
  "safe_unaligned_simd",
@@ -695,7 +713,7 @@ dependencies = [
  "bytemuck",
  "enough",
  "libm",
- "linear-srgb",
+ "linear-srgb 0.6.12",
  "magetypes",
  "thiserror",
  "zenpredict",
@@ -722,15 +740,16 @@ dependencies = [
 
 [[package]]
 name = "zenyuv"
-version = "0.1.3"
-source = "git+https://github.com/imazen/zenjpeg?rev=d566cba713522689c4940da7d24caeb09b01d05c#d566cba713522689c4940da7d24caeb09b01d05c"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d223db1feb17c16d643934dbfc920af37ba226778c1442f3e333a2424198502a"
 dependencies = [
  "archmage",
  "imgref",
  "libm",
- "linear-srgb",
  "magetypes",
  "safe_unaligned_simd",
+ "whereat",
 ]
 
 [[package]]

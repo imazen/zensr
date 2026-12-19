@@ -10,14 +10,14 @@ pub struct Rgb8Img {
     pub h: usize,
 }
 
-/// Convert a zenpixels PixelBuffer (any 8/16-bit gray/rgb/rgba layout) to RGB8.
-pub fn pixelbuffer_to_rgb8(buf: &zenpixels::PixelBuffer) -> Option<Rgb8Img> {
-    let v = buf.as_slice();
-    let (w, h) = (v.width() as usize, v.rows() as usize);
-    let d = v.descriptor();
-    let bpp = d.bytes_per_pixel();
-    let bpc = d.bytes_per_channel().max(1);
-    let ch = bpp / bpc;
+/// Convert a zenpixels PixelBuf (any 8/16-bit gray/rgb/rgba layout) to RGB8.
+pub fn pixelbuffer_to_rgb8(buf: &zenpixels::PixelBuf) -> Option<Rgb8Img> {
+    let v = buf.as_view();
+    let (w, h) = (v.width() as usize, v.height() as usize);
+    let layout = v.format().layout();
+    let bpp = layout.bytes_per_pixel();
+    let ch = layout.channels();
+    let bpc = (bpp / ch.max(1)).max(1);
     let mut px = vec![0u8; w * h * 3];
     for y in 0..h {
         let row = v.row(y as u32);
@@ -164,21 +164,21 @@ pub fn psnr_rgb8(a: &Rgb8Img, b: &Rgb8Img) -> f64 {
 }
 
 pub fn ssim2(a: &Rgb8Img, b: &Rgb8Img) -> f64 {
-    let Ok(sa) = fast_ssim2::PixelSlice::new(
+    let Ok(sa) = zenpixels::PixelView::new(
         &a.px,
         a.w as u32,
         a.h as u32,
         a.w * 3,
-        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+        &zenpixels::formats::RGB8_SRGB,
     ) else {
         return f64::NAN;
     };
-    let Ok(sb) = fast_ssim2::PixelSlice::new(
+    let Ok(sb) = zenpixels::PixelView::new(
         &b.px,
         b.w as u32,
         b.h as u32,
         b.w * 3,
-        fast_ssim2::PixelDescriptor::RGB8_SRGB,
+        &zenpixels::formats::RGB8_SRGB,
     ) else {
         return f64::NAN;
     };

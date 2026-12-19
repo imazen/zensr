@@ -7,13 +7,13 @@ fn main() {
         &enough::Unstoppable,
     ) {
         Ok(o) => {
-            let v = o.pixels.as_slice();
+            let v = o.pixels.as_view();
             println!(
-                "OK {}x{} desc={:?} bpp={}",
+                "OK {}x{} fmt={:?} bpp={}",
                 v.width(),
-                v.rows(),
-                v.descriptor(),
-                v.descriptor().bytes_per_pixel()
+                v.height(),
+                v.format(),
+                v.format().layout().bytes_per_pixel()
             );
         }
         Err(e) => println!("ERR {e}"),

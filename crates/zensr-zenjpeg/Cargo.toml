@@ -14,7 +14,7 @@ license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
 # its own source and two consumers on different revs get two incompatible `Offer`
 # types. Unreleased changes come in through the single workspace-root
 # [patch.crates-io].
-zenanalyze-api = { version = "0.1.0", optional = true }
+zenanalyze-api = { version = "0.1.1", optional = true }
 # zenanalyze rides `chooser` unconditionally: it is what `classify_rgb8` scans
 # with when no offer was handed in. A direct dep like this is explicitly
 # PERMITTED — a codec that needs features the host didn't provide should
@@ -26,9 +26,8 @@ zenanalyze-api = { version = "0.1.0", optional = true }
 # configuration nobody built, and split the test suite so that only the smaller
 # half ran by default.
 zenanalyze = { version = "0.2.0", optional = true, features = ["api"] }
-# Pin the APP10 encode-record implementation used by restoration/calibration.
-# Root patches below supply this revision's zencodec/zenpixels graph.
-zenjpeg = { git = "https://github.com/imazen/zenjpeg", rev = "d566cba713522689c4940da7d24caeb09b01d05c" }
+# Published zenjpeg 0.9.1 with APP15 ZENJ encode records, DeblockMode, and zenpixels 0.6.
+zenjpeg = "0.9.1"
 zensr-micro = { path = "../zensr-micro" }
 enough = "0.4.5"
 sha2 = "0.11.1"
