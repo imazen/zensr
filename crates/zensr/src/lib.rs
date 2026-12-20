@@ -65,6 +65,11 @@ use how_far::Pulse;
 use whereat::{At, ResultAtExt, at};
 
 // Narrow, deliberate re-exports.
+#[cfg(feature = "smart-jpeg-restoration")]
+pub use crate::api::{
+    AnalysisOfferRef, AnalysisWindow, AnalysisWindows, WindowOffer, WindowOfferRef,
+    smart_routing_request, smart_routing_windows,
+};
 #[cfg(feature = "jpeg-restoration-core")]
 pub use crate::api::{PixelsRef, RepairWorkspace, WorkspaceOutcome};
 #[cfg(any(

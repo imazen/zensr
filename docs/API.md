@@ -77,15 +77,27 @@ space; ICC conversion, orientation and crop belong to the codec after repair.
   permutes into 64-element zigzag order. Codecs can override
   `Source::coefficients_view` (`CoefficientsView`) to return up to four
   component views on the stack without allocating a `Vec<Component>`.
+- **Cross-stage `zenanalyze-api` data reuse (feature `smart-jpeg-restoration`):**
+  `smart_routing_request()` returns the version-pinned `Select::Features`
+  request for the 24 decoded-pixel columns read by `Routing::Smart`, and
+  `smart_routing_windows(w, h)` returns the exact 16-pixel aligned native
+  `AnalysisWindow`s (`<= 512×512`, window 0 = center/whole image). Callers that
+  already ran `zenanalyze` can pass borrowed `Offer` or `&OwnedOffer` results
+  via `Request::analysis_offer` (single-window `<= 512×512`) or
+  `Request::analysis_offers(&[WindowOfferRef])`; version-satisfied windows skip
+  re-scanning and allocate zero bytes on a warm `RepairWorkspace`. Any window
+  `zensr` scans itself is retained and returned on `Outcome::analysis_offers()`
+  (`take_analysis_offers()`) and `WorkspaceOutcome::analysis_offers()` as
+  `WindowOffer`s over the pre-restoration decoded pixels so downstream stages
+  (`chooser`, encoder pickers, sibling crates) reuse them without re-scanning.
 - **Zero-allocation workspaces (`RepairWorkspace` and `ModelWorkspace`):**
   `RepairWorkspace` (`new` or `with_capacity`) holds reusable planar buffers,
   `ModelWorkspace` tile scratch, `GuardScratch`, `ChromaScratch`,
   router window scratch and report storage. `Request::run_into_workspace(&mut ws)`
   returns a borrowed `WorkspaceOutcome` (`PixelsRef` + `&Report`) with zero
-  warm heap allocations on single-threaded execution (aside from external
-  `zenanalyze` `OwnedOffer` allocation when `Routing::Smart` runs);
-  `Request::workspace(&mut ws).run()` reuses the same internal scratch while
-  returning an owned `Outcome`.
+  warm heap allocations on single-threaded execution (including `Routing::Smart`
+  when pre-computed offers satisfy the request); `Request::workspace(&mut ws).run()`
+  reuses the same internal scratch while returning an owned `Outcome`.
 
 ## Meaning of the result
 
