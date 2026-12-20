@@ -1,77 +1,157 @@
-//! zenjpeg integration for zensr: the production restoration pipeline.
+//! Codec-independent artifact restoration, learned routing, super-resolution,
+//! and DCT quantization-consistency projection.
 //!
-//! One call: JPEG bytes -> probe -> deblock policy -> zenjpeg decode ->
-//! guarded x1 model -> quantization-consistency projection -> RGB planes.
-//!
-//! Policy (measured, docs/research/SYSTEMS.md "S6-v2"): `DeblockMode::Auto` (Knusperli)
-//! only for Annex-K-family files at probe-estimated q <= 9.5 — the regime where
-//! coefficient-domain correction beats pixel-exact decode; AQ-family
-//! (Cjpegli*/zenjpeg) never. Routing can skip model execution. Projection
-//! constrains coefficients using family-calibrated slack; it guarantees neither
-//! exact coefficient re-encoding nor improved perceptual quality.
+//! All capabilities are opt-in and strictly additive behind Cargo features
+//! (`default = []`):
+//! - `jpeg-restoration-core`: ×1 `Compact` CNN (`conv3x3` + Winograd + `prelu`),
+//!   DCT quantization-consistency projection, guards, scaling, `api::Restorer`,
+//!   and header/coefficient `Routing::Auto`.
+//! - `fast-jpeg-restoration`: embeds the 86 KiB realtime ×1 JPEG restoration
+//!   weights and adds `Restorer::fast_jpeg()`.
+//! - `smart-jpeg-restoration`: adds `Routing::Smart`, `Request::smart_routing()`,
+//!   and the `chooser` module (`zenanalyze`). Never alters `Routing::Auto`.
+//! - `model-loader`: adds `ModelBundle` for `.zensr` v2 containers verified with
+//!   XXH3-128 (`zenhash`).
+//! - `upscale-core`: ×2/×4 `Compact` + `Span48` + legacy `SPANF` upscaling,
+//!   tiled SR, and `zenpixels` SR bridges.
 
 #![forbid(unsafe_code)]
 
 whereat::define_at_crate_info!(path = "crates/zensr/");
 
+#[allow(
+    clippy::needless_range_loop,
+    clippy::too_many_arguments,
+    clippy::manual_is_multiple_of
+)]
+pub mod micro;
+
+#[cfg(feature = "jpeg-restoration-core")]
 pub mod api;
+#[cfg(feature = "jpeg-restoration-core")]
 mod calibration;
-#[cfg(feature = "chooser")]
+#[cfg(feature = "smart-jpeg-restoration")]
 pub mod chooser;
-#[cfg(feature = "chooser")]
+#[cfg(feature = "smart-jpeg-restoration")]
 mod decoded_router;
-#[cfg(feature = "chooser")]
+#[cfg(feature = "smart-jpeg-restoration")]
 mod decoded_router_features;
-#[cfg(all(feature = "chooser", test))]
+#[cfg(all(feature = "smart-jpeg-restoration", test))]
 mod decoded_router_model;
+#[cfg(feature = "jpeg-restoration-core")]
 pub mod jpegli_params;
+#[cfg(feature = "model-loader")]
 pub mod model_file;
+#[cfg(feature = "jpeg-restoration-core")]
 pub mod qtables;
+#[cfg(feature = "jpeg-restoration-core")]
 mod qtables_data;
+#[cfg(feature = "jpeg-restoration-core")]
 mod record;
-#[cfg(feature = "chooser")]
+#[cfg(feature = "smart-jpeg-restoration")]
 mod router_coefficients;
 pub mod source;
 
-use how_far::Pulse;
-use whereat::{At, ResultAtExt, at};
-use zensr_micro::consist::{
+#[cfg(feature = "jpeg-restoration-core")]
+use crate::micro::consist::{
     CoeffOrder, CoeffView, project_chroma_420_with_scratch, project_plane,
     rgb_to_ycbcr_planes_inplace, ycbcr_to_rgb_planes_inplace,
 };
-use zensr_micro::guards::guarded_merge_with_scratch;
+#[cfg(feature = "jpeg-restoration-core")]
+use crate::micro::guards::guarded_merge_with_scratch;
+#[cfg(feature = "jpeg-restoration-core")]
+use how_far::Pulse;
+#[cfg(feature = "jpeg-restoration-core")]
+use whereat::{At, ResultAtExt, at};
 
-// Narrow, deliberate re-exports — the full micro modules are NOT part of
-// this crate's contract.
+// Narrow, deliberate re-exports.
+#[cfg(feature = "jpeg-restoration-core")]
 pub use crate::api::{PixelsRef, RepairWorkspace, WorkspaceOutcome};
+#[cfg(any(
+    feature = "jpeg-restoration-core",
+    feature = "upscale-core",
+    feature = "model-loader"
+))]
+pub use crate::micro::adopted::{AdoptedModel, ModelSpace, ModelWorkspace};
+#[cfg(feature = "jpeg-restoration-core")]
+pub use crate::micro::consist::{ChromaScratch, ProjectionConfig, ProjectionReport};
+pub use crate::micro::decode_all_f16;
+#[cfg(any(
+    feature = "jpeg-restoration-core",
+    feature = "upscale-core",
+    feature = "model-loader"
+))]
+pub use crate::micro::guards::{GuardConfig, GuardReport, GuardScratch};
+#[cfg(feature = "model-loader")]
 pub use crate::model_file::ModelBundle;
-#[cfg(feature = "zenpixels")]
-pub use crate::source::{CODING_RGB8, CODING_RGBF32};
-pub use crate::source::{CoefficientsView, JpegDctBlocks};
+pub use crate::source::{
+    CODING_RGB8, CODING_RGBF32, CoefficientsView, EncoderFamily, JpegDctBlocks, QualityScale,
+    Subsampling,
+};
 pub use how_far::{NoPulse, Stop, StopReason, Unstoppable};
 pub use whereat::At as Traced;
-pub use zensr_micro::adopted::{AdoptedModel, ModelSpace, ModelWorkspace};
-pub use zensr_micro::consist::{ChromaScratch, ProjectionConfig, ProjectionReport};
-pub use zensr_micro::decode_all_f16;
-pub use zensr_micro::guards::{GuardConfig, GuardReport, GuardScratch};
+
+/// Select a model tier.
+///
+/// Current built-in routing calibration targets the embedded realtime model;
+/// other model weights need their own quality measurements. Runtime cost
+/// depends on the selected model and host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Budget {
+    /// Compact realtime tier (86,406 bytes of f16 weights for the embedded model).
+    Realtime,
+    /// Caller-loaded quality-oriented tier.
+    Quality,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RestoreError {
+    Probe(String),
+    Decode(String),
+    UnsupportedPixels(&'static str),
+    UnsupportedModel(&'static str),
+    /// The requested [`Budget`] tier has no weights loaded.
+    TierNotLoaded,
+    /// Invalid, corrupted, or incompatible `.zensr` model container.
+    Model(String),
+    /// Cooperatively cancelled via `how-far`.
+    Stopped(how_far::StopReason),
+}
+
+impl core::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            RestoreError::Probe(e) => write!(f, "probe: {e}"),
+            RestoreError::Decode(e) => write!(f, "decode: {e}"),
+            RestoreError::UnsupportedPixels(e) => write!(f, "unsupported pixels: {e}"),
+            RestoreError::UnsupportedModel(e) => write!(f, "unsupported model: {e}"),
+            RestoreError::TierNotLoaded => {
+                write!(f, "no weights loaded for the requested budget tier")
+            }
+            RestoreError::Model(e) => write!(f, "model container: {e}"),
+            RestoreError::Stopped(r) => write!(f, "stopped: {r}"),
+        }
+    }
+}
+impl std::error::Error for RestoreError {}
 
 /// Measured deployment rule for zenjpeg's deblocker under the model.
 /// Inputs are exact at the qualities where it matters (probe q5/8/12 verified
 /// error-free for turbo + mozjpeg on the eval corpus).
-///
-/// Family/scale matching goes through the `Debug` strings deliberately: the
-/// probe enums are `#[non_exhaustive]` upstream and this crate spans zenjpeg
-/// ">=0.8.4, <0.10" — string prefixes stay stable across that range where a
-/// `match` would not.
+#[cfg(feature = "jpeg-restoration-core")]
 pub fn policy_wants_auto(probe: &crate::source::JpegInfo) -> bool {
     policy_wants_auto_at(probe, 9.5)
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 pub(crate) fn policy_wants_auto_at(probe: &crate::source::JpegInfo, max_quality: f32) -> bool {
-    let fam = probe.encoder.as_str();
-    let scale = probe.quality.scale.as_str();
-    !fam.starts_with("Cjpegli")
-        && (scale == "IjgQuality" || scale == "MozjpegQuality")
+    !probe.encoder.is_cjpegli()
+        && matches!(
+            probe.quality.scale,
+            QualityScale::IjgQuality | QualityScale::MozjpegQuality
+        )
         && probe.quality.value <= max_quality
 }
 
@@ -79,30 +159,17 @@ pub(crate) fn policy_wants_auto_at(probe: &crate::source::JpegInfo, max_quality:
 /// coefficients per (encoder, q) cell (benchmarks/slack_calibration_*.tsv):
 /// round-to-nearest (turbo/IJG) p99 excess <=0.07Q; mozjpeg trellis p99
 /// <=0.23Q (max ~15Q on zeroed runs); jpegli/zenjpeg AQ p99 <=0.41Q (stored
-/// DQT understates per-block quantization). Slack covers p99 + margin; the
-/// trellis-zero tail is a documented approximation (<=~4% of coefficients,
-/// where the box may exclude the truth and non-expansiveness doesn't hold —
-/// net effect measured in the eval).
+/// DQT understates per-block quantization).
 ///
 /// **Unrecognised encoders get the WIDEST slack, not the narrowest** (fixed
-/// 2026-08-02). The `else` arm previously returned 0.15 — the round-to-nearest
-/// value — for both "known IJG-family" and "no idea what made this". That is
-/// backwards: 0.15 is the tightest box we have, so the case where we know
-/// least about the quantiser was getting the least room, and a trellising or
-/// adaptively-quantising encoder we failed to identify would have its
-/// coefficients clamped out of a box that never contained them.
-///
-/// This matters on real traffic, not hypothetically: a survey of 17,739
-/// corpus JPEGs found 18.2% unrecognised, and the sampled e-commerce CDN files
-/// probe as `Unknown` with a table no known preset produces
-/// (`benchmarks/dqt_survey_2026-08-02.md`).
+/// 2026-08-02).
+#[cfg(feature = "jpeg-restoration-core")]
 pub fn slack_for(probe: &crate::source::JpegInfo) -> f32 {
-    let fam = probe.encoder.as_str();
-    if fam.starts_with("Cjpegli") {
+    if probe.encoder.is_cjpegli() {
         0.45
-    } else if fam == "Mozjpeg" {
+    } else if probe.encoder == EncoderFamily::Mozjpeg {
         0.35
-    } else if is_round_to_nearest_family(fam) {
+    } else if probe.encoder.is_round_to_nearest() {
         0.15
     } else {
         // Unknown / unrecognised: assume the worst-behaved encoder we have
@@ -111,40 +178,22 @@ pub fn slack_for(probe: &crate::source::JpegInfo) -> f32 {
     }
 }
 
-/// Families measured to quantise by plain round-to-nearest, for which the
-/// tight 0.15 box is justified. Anything NOT on this list is treated as
-/// unknown by `slack_for`, which is the conservative direction.
-pub(crate) fn is_round_to_nearest_family(fam: &str) -> bool {
-    matches!(
-        fam,
-        "LibjpegTurbo" | "IjgFamily" | "ImageMagick" | "WindowsImaging" | "Photoshop"
-    )
-}
-
 /// Family-conditional ABSOLUTE slack (coefficient units), calibrated
 /// 2026-07-26 per-quantizer-value at q88..q98 (1M coeffs/cell,
-/// benchmarks/slack_calibration_highq_*.tsv): encoders that quantize YCbCr
-/// samples to u8 before their FDCT (libjpeg-turbo, mozjpeg) carry a bounded
-/// absolute DCT noise — turbo Q=1 p99 1.32 / p99.9 2.15 / max 3.7 — which a
-/// purely relative slack cannot cover at Q=1..3 (the q96 projection
-/// regression). Cjpegli-family (float sample pipeline) measured far cleaner
-/// (Q=1 p99 <= 0.24): small allowance only, so valid high-q projection is
-/// not needlessly weakened. NOTE (falsified alternative): restricting the
-/// clamp to nonzero-coded bands does NOT rescue trellis/AQ families —
-/// measured violations sit on coded coefficients too (mozjpeg-nz p99 up to
-/// 1.7, max 15Q); their tail stays a documented approximation.
+/// benchmarks/slack_calibration_highq_*.tsv).
+#[cfg(feature = "jpeg-restoration-core")]
 pub fn slack_abs_for(probe: &crate::source::JpegInfo) -> f32 {
-    let fam = probe.encoder.as_str();
-    if fam.starts_with("Cjpegli") { 0.5 } else { 1.5 }
+    if probe.encoder.is_cjpegli() { 0.5 } else { 1.5 }
 }
 
-/// Identity gate calibrated for canon4 on an image-separated split.
+/// Identity gate calibrated for the realtime model on an image-separated split.
 /// A tail cell is harmful when at least half its calibration observations
 /// lose more than 0.1 SSIM2 after projection. Only a contiguous harmful tail
 /// sets a gate. Family distinctions use the probe after record correction;
 /// unknown quality-family encoders use the IJG fallback. Unmeasured chroma
 /// geometries retain the subsampled threshold. Evidence and held-out results:
 /// `benchmarks/ship_rt24i_canon4_2026-11-04.md`.
+#[cfg(feature = "jpeg-restoration-core")]
 pub fn policy_high_q_identity(probe: &crate::source::JpegInfo) -> bool {
     policy_high_q_identity_with_margin(probe, 0.0)
 }
@@ -152,10 +201,11 @@ pub fn policy_high_q_identity(probe: &crate::source::JpegInfo) -> bool {
 /// Luma-relative chroma geometry from the probe: `Some(true)` for 4:4:4,
 /// `Some(false)` for 4:2:0, `None` for 4:2:2, 4:4:0, grayscale and anything
 /// else. Separated out so the mapping is testable without model weights.
+#[cfg(feature = "jpeg-restoration-core")]
 pub(crate) fn chroma_full_of(probe: &crate::source::JpegInfo) -> Option<bool> {
-    match probe.subsampling.as_str() {
-        "S444" => Some(true),
-        "S420" => Some(false),
+    match probe.subsampling {
+        Subsampling::S444 => Some(true),
+        Subsampling::S420 => Some(false),
         _ => None,
     }
 }
@@ -164,9 +214,8 @@ pub(crate) fn chroma_full_of(probe: &crate::source::JpegInfo) -> Option<bool> {
 ///
 /// The two scales run in opposite directions — IJG quality rises with fidelity
 /// while Butteraugli distance falls — so a positive margin lowers the quality
-/// threshold and raises the distance one. Getting that backwards would make a
-/// "conservative" caller restore MORE, which is why it is one function rather
-/// than two call sites.
+/// threshold and raises the distance one.
+#[cfg(feature = "jpeg-restoration-core")]
 pub fn policy_high_q_identity_with_margin(probe: &crate::source::JpegInfo, margin: f32) -> bool {
     policy_high_q_identity_with_gates(
         probe,
@@ -182,16 +231,17 @@ pub fn policy_high_q_identity_with_margin(probe: &crate::source::JpegInfo, margi
     )
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 pub(crate) fn policy_high_q_identity_with_gates(
     probe: &crate::source::JpegInfo,
     margin: f32,
     gates: [f32; 6],
 ) -> bool {
     let _ = record::is_recorded(probe);
-    let full_chroma = probe.subsampling.as_str() == "S444";
-    match probe.quality.scale.as_str() {
-        "IjgQuality" | "MozjpegQuality" => {
-            let mozjpeg = probe.encoder.as_str() == "Mozjpeg";
+    let full_chroma = probe.subsampling == Subsampling::S444;
+    match probe.quality.scale {
+        QualityScale::IjgQuality | QualityScale::MozjpegQuality => {
+            let mozjpeg = probe.encoder == EncoderFamily::Mozjpeg;
             let threshold = match (mozjpeg, full_chroma) {
                 (false, false) => gates[0],
                 (false, true) => gates[1],
@@ -200,13 +250,14 @@ pub(crate) fn policy_high_q_identity_with_gates(
             };
             probe.quality.value >= threshold - margin
         }
-        "ButteraugliDistance" => {
+        QualityScale::ButteraugliDistance => {
             probe.quality.value <= (if full_chroma { gates[5] } else { gates[4] }) + margin
         }
         _ => false,
     }
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum Projection {
@@ -221,6 +272,7 @@ pub enum Projection {
     Fixed(ProjectionConfig),
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 #[non_exhaustive]
 pub struct RestoreConfig {
     pub guard: GuardConfig,
@@ -232,9 +284,7 @@ pub struct RestoreConfig {
     /// measured: the model loses to identity there (`policy_high_q_identity`).
     pub high_q_identity: bool,
     /// Shifts the near-pristine gate earlier, in quality points (or, on the
-    /// Butteraugli scale, in distance). Exists so a conservative caller can
-    /// trade gain for fewer regressions: gating earlier is the only mechanism
-    /// measured to reduce per-file harm.
+    /// Butteraugli scale, in distance).
     pub high_q_margin: f32,
     pub threads: usize,
     /// Tile size for the model runner; 0 = auto.
@@ -243,6 +293,7 @@ pub struct RestoreConfig {
     pub(crate) model_gates: Option<[f32; 6]>,
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 impl RestoreConfig {
     /// Builder-style helpers (the struct is `#[non_exhaustive]`; construct via
     /// `RestoreConfig::default()` and adjust).
@@ -268,6 +319,7 @@ impl RestoreConfig {
     }
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 impl Default for RestoreConfig {
     fn default() -> Self {
         RestoreConfig {
@@ -284,6 +336,7 @@ impl Default for RestoreConfig {
     }
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 #[derive(Debug, Default, Clone)]
 #[non_exhaustive]
 pub struct RestoreReport {
@@ -292,9 +345,7 @@ pub struct RestoreReport {
     pub quality_scale: String,
     pub used_deblock_auto: bool,
     /// Luma-relative chroma geometry: `Some(true)` for 4:4:4, `Some(false)`
-    /// for 4:2:0, `None` for anything else. Recorded because the near-pristine
-    /// threshold depends on it — 4:4:4 at q90 decodes as cleanly as 4:2:0 at
-    /// q94, so a quality-only policy is unsafe (see docs/DEFAULT_ROUTING.md).
+    /// for 4:2:0, `None` for anything else.
     pub chroma_full: Option<bool>,
     /// True when the high-q identity gate skipped the model (output is the
     /// plain decode).
@@ -305,6 +356,7 @@ pub struct RestoreReport {
 }
 
 /// Planar RGB f32 output ([3, h, w], values in [0,1]) + provenance report.
+#[cfg(feature = "jpeg-restoration-core")]
 #[non_exhaustive]
 pub struct Restored {
     pub planes: Vec<f32>,
@@ -313,6 +365,7 @@ pub struct Restored {
     pub report: RestoreReport,
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 impl Restored {
     /// Interleaved RGB8 convenience view.
     pub fn to_rgb8(&self) -> Vec<u8> {
@@ -327,39 +380,8 @@ impl Restored {
     }
 }
 
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum RestoreError {
-    Probe(String),
-    Decode(String),
-    UnsupportedPixels(&'static str),
-    UnsupportedModel(&'static str),
-    /// The requested [`api::Budget`] tier has no weights loaded.
-    TierNotLoaded,
-    /// Invalid, corrupted, or incompatible `.zensr` model container.
-    Model(String),
-    /// Cooperatively cancelled via `how-far`.
-    Stopped(how_far::StopReason),
-}
-
-impl core::fmt::Display for RestoreError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            RestoreError::Probe(e) => write!(f, "probe: {e}"),
-            RestoreError::Decode(e) => write!(f, "decode: {e}"),
-            RestoreError::UnsupportedPixels(e) => write!(f, "unsupported pixels: {e}"),
-            RestoreError::UnsupportedModel(e) => write!(f, "unsupported model: {e}"),
-            RestoreError::TierNotLoaded => {
-                write!(f, "no weights loaded for the requested budget tier")
-            }
-            RestoreError::Model(e) => write!(f, "model container: {e}"),
-            RestoreError::Stopped(r) => write!(f, "stopped: {r}"),
-        }
-    }
-}
-impl std::error::Error for RestoreError {}
-
 /// How a coefficient plane's block grid relates to the full-res image.
+#[cfg(feature = "jpeg-restoration-core")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlaneGeometry {
     /// Covers the image at full resolution (luma, or 4:4:4 chroma).
@@ -370,6 +392,7 @@ enum PlaneGeometry {
     Other,
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 fn plane_geometry(
     h_samp: u8,
     v_samp: u8,
@@ -380,8 +403,6 @@ fn plane_geometry(
     if max_h == 0 || max_v == 0 || h_samp == 0 || v_samp == 0 {
         return PlaneGeometry::Other;
     }
-    // Block dimensions include MCU padding and cannot identify sampling on
-    // tiny images. SOF sampling factors express the actual component lattice.
     if h_samp == max_h && v_samp == max_v {
         PlaneGeometry::Full
     } else if u16::from(h_samp) * 2 == u16::from(max_h) && u16::from(v_samp) * 2 == u16::from(max_v)
@@ -392,6 +413,7 @@ fn plane_geometry(
     }
 }
 
+#[cfg(feature = "jpeg-restoration-core")]
 pub(crate) fn restore_prepared_into(
     model: &AdoptedModel,
     cfg: &RestoreConfig,
@@ -491,9 +513,7 @@ pub(crate) fn restore_prepared_into(
     ws.width = w;
     ws.height = h;
 
-    // 2b. high-q identity gate: near-pristine input — the model can only
-    // do harm here (measured; see policy_high_q_identity). The decode is
-    // already consistent, so projection is a no-op too: return it in `ws.buf_a`.
+    // 2b. high-q identity gate
     if skip_high_q {
         ws.restore_report.skipped_model_high_q = !skip_model;
         return Ok(());
@@ -501,14 +521,13 @@ pub(crate) fn restore_prepared_into(
 
     pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
 
-    // 3. model space: YCbCr-native models run directly in the space where
-    // quantization happened (S5b); RGB models keep the legacy path.
+    // 3. model space
     let ycbcr_native = model.space() == ModelSpace::Ycbcr;
     if ycbcr_native {
         rgb_to_ycbcr_planes_inplace(&mut ws.buf_a[..total], plane);
     }
 
-    // 4. guarded model (guard anchors in the model's own space)
+    // 4. guarded model
     ws.buf_b.resize(total, 0.0);
     model
         .upscale_tiled_with_pulse(
@@ -533,9 +552,7 @@ pub(crate) fn restore_prepared_into(
         &mut ws.guard_scratch,
     );
 
-    // 5. quantization-consistency projection (S10): luma via direct box clamp,
-    // full-res chroma (4:4:4) likewise, subsampled chroma (4:2:0) via exact
-    // one-pass back-projection on the half-res lattice.
+    // 5. quantization-consistency projection
     if !ycbcr_native {
         rgb_to_ycbcr_planes_inplace(&mut ws.buf_b[..total], plane);
     }
@@ -548,9 +565,6 @@ pub(crate) fn restore_prepared_into(
             })
             .at()?;
         let coeffs = prepared.coefficients_view().at()?;
-        // Only geometries whose color model we know: 1 (grayscale luma) or 3
-        // (YCbCr). 4-component (Adobe CMYK/YCCK) coefficients do NOT live in
-        // the YCbCr space we reconstruct here — skip projection entirely.
         let ncomp = coeffs.total_components();
         let projectable = ncomp == 1 || ncomp == 3;
         for (ci, comp) in coeffs
@@ -588,8 +602,6 @@ pub(crate) fn restore_prepared_into(
                             &mut ws.chroma_scratch,
                         ));
                 }
-                // 4:2:2 / 4:4:0 (half in ONE axis only): the 2x2 box
-                // back-projection would be wrong — leave unprojected.
                 PlaneGeometry::Other => {}
             }
         }

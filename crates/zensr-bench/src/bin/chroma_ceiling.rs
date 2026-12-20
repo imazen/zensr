@@ -19,8 +19,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use zensr::micro::consist::{rgb_to_ycbcr_planes, ycbcr_to_rgb_planes};
 use zensr_bench::*;
-use zensr_micro::consist::{rgb_to_ycbcr_planes, ycbcr_to_rgb_planes};
 use zensr_zenjpeg::{restore_jpeg, RestoreConfig};
 
 fn encode_turbo(img: &Rgb8Img, q: u32, td: &Path) -> Vec<u8> {

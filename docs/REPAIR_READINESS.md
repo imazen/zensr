@@ -121,7 +121,7 @@ Only superseded prose/API dumps were removed; Git history retains them.
 
 Training, calibration and evaluation corpora follow the workspace `*-datasets`
 separation pattern alongside `imazen-26` (and sibling `zensally-datasets`):
-inference crates (`zensr`, `zensr-micro`) stay free of corpus dependencies, Git
+inference crate (`zensr`, which subsumes `zensr::micro`) stays free of corpus dependencies, Git
 tracks deterministic manifests, SHA-256 content identities and image-separated
 split provenance ([split definitions](SPLIT_DEFINITIONS.md)), and bulk image or
 candidate bytes live in dedicated dataset repositories (`zensr-datasets` / R2 /

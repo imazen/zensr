@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, hint::black_box, path::Path, time::Instant};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_core::internal::{anyhow, bail, ensure};
-use zensr_micro::{SpanfModel, adopted::AdoptedModel};
+use zensr::micro::{SpanfModel, adopted::AdoptedModel};
 #[path = "../sr_memory.rs"]
 mod memory;
 #[cfg(test)]
@@ -40,7 +40,7 @@ impl Model {
                 threads,
                 0,
             )),
-            Self::Spanf(m) => Ok(zensr_micro::spanf_x4_tiled(
+            Self::Spanf(m) => Ok(zensr::micro::spanf_x4_tiled(
                 m,
                 input.try_as_plain_ram()?.as_slice::<f32>()?,
                 h,
@@ -90,7 +90,7 @@ fn main() -> TractResult<()> {
             let meta: serde_json::Value =
                 serde_json::from_slice(&fs::read(path.join("meta.json"))?)?;
             ensure!(meta["scale"] == 4, "expected a x4 model");
-            let raw = zensr_micro::decode_all_f16(&fs::read(path.join("weights_f16.raw"))?);
+            let raw = zensr::micro::decode_all_f16(&fs::read(path.join("weights_f16.raw"))?);
             let model = match meta["arch"].as_str() {
                 Some("compact") => AdoptedModel::load_compact(
                     &raw,

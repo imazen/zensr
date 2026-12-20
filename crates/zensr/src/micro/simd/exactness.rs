@@ -91,6 +91,7 @@ fn conv(
     }
 }
 
+#[cfg(feature = "upscale-core")]
 #[allow(clippy::too_many_arguments)]
 fn conv1x1(
     t: Tier,
@@ -146,6 +147,7 @@ fn prelu(t: Tier, data: &mut [f32], slopes: &[f32], channels: usize, plane: usiz
     }
 }
 
+#[cfg(feature = "upscale-core")]
 fn gate(t: Tier, a: &[f32], skip: &[f32], out: &mut [f32]) {
     match t {
         Tier::Scalar => gate_lay_scalar_t(archmage::ScalarToken, a, skip, out),
@@ -163,6 +165,7 @@ fn gate(t: Tier, a: &[f32], skip: &[f32], out: &mut [f32]) {
 }
 
 /// SiLU has no `_v4` kernel: the production dispatch sends that tier to v3.
+#[cfg(feature = "upscale-core")]
 fn silu(t: Tier, data: &mut [f32]) {
     match t {
         Tier::Scalar => silu_only_impl_scalar_t(archmage::ScalarToken, data),
@@ -253,7 +256,7 @@ fn conv3x3_every_path_and_tier_matches_the_main_loop() {
     for cin in [3usize, 8, 16, 17, 24, 31, 33, 48, 64] {
         for cout in [4usize, 8, 24] {
             let raw = g.vec(cout * cin * 9, 0.5);
-            let packed = crate::pack_conv3x3(&raw, cin, cout);
+            let packed = crate::micro::pack_conv3x3(&raw, cin, cout);
             let bias = g.vec(cout, 0.5);
             for h in [1usize, 3, 5] {
                 for wd in [
@@ -312,7 +315,7 @@ fn conv3x3_same_receptive_field_same_bits_at_any_row_width() {
             let raw = g.vec(cout * cin * 9, 0.5);
             let bias = g.vec(cout, 0.5);
             let wide = g.vec(cin * h * 36, 2.0);
-            let packed = crate::pack_conv3x3(&raw, cin, cout);
+            let packed = crate::micro::pack_conv3x3(&raw, cin, cout);
             let at = |wd: usize| -> Vec<f32> {
                 let mut inp = vec![0.0f32; cin * h * wd];
                 for ic in 0..cin {
@@ -342,6 +345,7 @@ fn conv3x3_same_receptive_field_same_bits_at_any_row_width() {
     }
 }
 
+#[cfg(feature = "upscale-core")]
 #[test]
 fn conv1x1_remainder_and_tier_match_full_tiles() {
     let ts = tiers();
@@ -351,7 +355,7 @@ fn conv1x1_remainder_and_tier_match_full_tiles() {
             let cout = 8usize;
             let cin_total = nsrc * cin;
             let raw = g.vec(cout * cin_total, 0.5);
-            let w = crate::pack_conv1x1(&raw, cin_total, cout);
+            let w = crate::micro::pack_conv1x1(&raw, cin_total, cout);
             let bias = g.vec(cout, 0.5);
             for plane in [1usize, 5, 7, 8, 9, 15, 16, 17, 31, 33, 50] {
                 let srcs_data: Vec<Vec<f32>> = (0..nsrc).map(|_| g.vec(cin * plane, 2.0)).collect();
@@ -468,44 +472,49 @@ fn elementwise_remainders_and_tiers_match_full_vectors() {
         let data: Vec<f32> = (0..n).map(|i| vals[i % vals.len()]).collect();
         let skip: Vec<f32> = (0..n).map(|i| vals[(i * 7 + 3) % vals.len()]).collect();
         let nx = main_loop_width(n);
+        #[cfg(feature = "upscale-core")]
         let mut silu_ref = None;
+        #[cfg(feature = "upscale-core")]
         let mut gate_ref = None;
         let mut prelu_ref = None;
         for &t in &ts {
-            // SiLU
-            let mut got = data.clone();
-            silu(t, &mut got);
-            let mut wide = data.clone();
-            wide.resize(nx, 0.0);
-            silu(t, &mut wide);
-            assert_same(
-                &got,
-                &wide[..n],
-                &format!("silu {t:?} n={n} vs full vectors"),
-            );
-            assert_same(
-                &got,
-                silu_ref.get_or_insert_with(|| got.clone()),
-                &format!("silu {t:?} n={n} vs scalar"),
-            );
-            // gate
-            let mut got = vec![0.0f32; n];
-            gate(t, &data, &skip, &mut got);
-            let (mut wa, mut ws) = (data.clone(), skip.clone());
-            wa.resize(nx, 0.0);
-            ws.resize(nx, 0.0);
-            let mut wide = vec![0.0f32; nx];
-            gate(t, &wa, &ws, &mut wide);
-            assert_same(
-                &got,
-                &wide[..n],
-                &format!("gate {t:?} n={n} vs full vectors"),
-            );
-            assert_same(
-                &got,
-                gate_ref.get_or_insert_with(|| got.clone()),
-                &format!("gate {t:?} n={n} vs scalar"),
-            );
+            #[cfg(feature = "upscale-core")]
+            {
+                // SiLU
+                let mut got = data.clone();
+                silu(t, &mut got);
+                let mut wide = data.clone();
+                wide.resize(nx, 0.0);
+                silu(t, &mut wide);
+                assert_same(
+                    &got,
+                    &wide[..n],
+                    &format!("silu {t:?} n={n} vs full vectors"),
+                );
+                assert_same(
+                    &got,
+                    silu_ref.get_or_insert_with(|| got.clone()),
+                    &format!("silu {t:?} n={n} vs scalar"),
+                );
+                // gate
+                let mut got = vec![0.0f32; n];
+                gate(t, &data, &skip, &mut got);
+                let (mut wa, mut ws) = (data.clone(), skip.clone());
+                wa.resize(nx, 0.0);
+                ws.resize(nx, 0.0);
+                let mut wide = vec![0.0f32; nx];
+                gate(t, &wa, &ws, &mut wide);
+                assert_same(
+                    &got,
+                    &wide[..n],
+                    &format!("gate {t:?} n={n} vs full vectors"),
+                );
+                assert_same(
+                    &got,
+                    gate_ref.get_or_insert_with(|| got.clone()),
+                    &format!("gate {t:?} n={n} vs scalar"),
+                );
+            }
             // PReLU: two channels of `n` with a stride gap; slopes include ±0.
             for slopes in [[0.25f32, -1.5], [0.0, -0.0]] {
                 let cs = n + 3;
@@ -546,6 +555,7 @@ fn elementwise_remainders_and_tiers_match_full_vectors() {
 /// `exp_midp_portable` must reproduce magetypes' `exp_midp` exactly on the
 /// FMA tiers (so the repair does not move their outputs), and must agree
 /// across all tiers including scalar.
+#[cfg(feature = "upscale-core")]
 #[test]
 #[allow(deprecated)]
 fn portable_exp_matches_exp_midp_on_fma_tiers_and_agrees_across_tiers() {
@@ -660,6 +670,7 @@ fn compact_weights(nf: usize, nc: usize, s: usize, seed: u32) -> Vec<f32> {
     w
 }
 
+#[cfg(feature = "upscale-core")]
 fn span48_weights(s: usize, seed: u32) -> Vec<f32> {
     let mut g = Lcg(seed);
     let (fc, s2) = (48usize, s * s);
@@ -683,26 +694,21 @@ fn span48_weights(s: usize, seed: u32) -> Vec<f32> {
 /// gives each element one value whatever its position in a tile.
 #[test]
 fn adopted_models_tiled_equals_whole_bitwise() {
-    use crate::adopted::AdoptedModel;
+    use crate::micro::adopted::AdoptedModel;
     let mut models: Vec<(String, AdoptedModel)> = Vec::new();
-    for (i, &(nf, nc, s)) in [
-        (4usize, 1usize, 1usize),
-        (12, 2, 3),
-        (24, 2, 1),
-        (24, 1, 2),
-        (64, 1, 4),
-    ]
-    .iter()
-    .enumerate()
-    {
+    let specs: &[(usize, usize, usize)] = if cfg!(feature = "upscale-core") {
+        &[(4, 1, 1), (12, 2, 3), (24, 2, 1), (24, 1, 2), (64, 1, 4)]
+    } else {
+        &[(4, 1, 1), (24, 2, 1), (64, 1, 1)]
+    };
+    for (i, &(nf, nc, s)) in specs.iter().enumerate() {
         let raw = compact_weights(nf, nc, s, 900 + i as u32);
         models.push((
             format!("compact nf{nf} nc{nc} s{s}"),
             AdoptedModel::load_compact(&raw, nf, nc, s).unwrap(),
         ));
     }
-    // span48 at scale 1 or 3 is not executable (upsampler cout 3 or 27 is
-    // not a multiple of 4); `load_span48` handles that separately.
+    #[cfg(feature = "upscale-core")]
     for s in [2usize, 4] {
         models.push((
             format!("span48 s{s}"),
@@ -809,7 +815,7 @@ fn winograd_windows_and_tiers_match_the_whole_image() {
     for c in [4usize, 8, 24] {
         let raw = g.vec(c * c * 9, 0.6 / (3.0 * (c as f32).sqrt()));
         let bias = g.vec(c, 0.2);
-        let u = crate::wino::wino_weights(&raw, c, c);
+        let u = crate::micro::wino::wino_weights(&raw, c, c);
         for (hh, ww) in [
             (1usize, 1usize),
             (2, 5),

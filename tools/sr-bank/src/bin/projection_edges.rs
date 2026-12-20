@@ -11,7 +11,7 @@ use std::{
     fs::{self, File},
     path::Path,
 };
-use zensr_micro::{consist::*, guards::guarded_merge};
+use zensr::micro::{consist::*, guards::guarded_merge};
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 fn payload(reader: &mut Reader<SeekReader<File>>, r: &Value) -> Result<Vec<u8>> {

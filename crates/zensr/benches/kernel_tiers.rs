@@ -106,7 +106,7 @@ fn bench_kernels(suite: &mut Suite) {
                     ramp(N, 3)
                 })
                 .run(move |mut d| {
-                    zensr_micro::simd::silu_dispatch(&mut d);
+                    zensr::micro::simd::silu_dispatch(&mut d);
                     d
                 })
             });
@@ -143,7 +143,7 @@ fn bench_kernels(suite: &mut Suite) {
                         vec![0f32; COUT * h * wd]
                     })
                     .run(move |mut out| {
-                        zensr_micro::simd::conv3x3_dispatch(
+                        zensr::micro::simd::conv3x3_dispatch(
                             inp, CIN, wts, bias, &mut out, COUT, h, wd,
                         );
                         out

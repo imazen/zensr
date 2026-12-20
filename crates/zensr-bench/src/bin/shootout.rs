@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 use tract_onnx::prelude::*;
-use zensr_micro::{spanf_x4_simd, SpanfWeights};
+use zensr::micro::{spanf_x4_simd, SpanfWeights};
 
 fn read_f32(path: &std::path::Path) -> Vec<f32> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
@@ -73,7 +73,9 @@ fn main() -> TractResult<()> {
             #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
             {
                 let t = Instant::now();
-                std::hint::black_box(zensr_micro::simd::spanf_x4_simd_force_v3(&input, h, wd, &w));
+                std::hint::black_box(zensr::micro::simd::spanf_x4_simd_force_v3(
+                    &input, h, wd, &w,
+                ));
                 tv3.push(t.elapsed().as_secs_f64() * 1e3);
             }
         }
@@ -100,7 +102,7 @@ fn main() -> TractResult<()> {
     let (h, wd) = (512usize, 512usize);
     let input: Vec<f32> = (0..3 * h * wd).map(|i| (i % 251) as f32 / 251.0).collect();
     let model =
-        zensr_micro::SpanfModel::new(read_f32(&dir.join("spanf_weights.raw"))).expect("model");
+        zensr::micro::SpanfModel::new(read_f32(&dir.join("spanf_weights.raw"))).expect("model");
     let mp = (h * wd * 16) as f64 / 1e6;
     println!(
         "# tiled scaling {h}x{wd} -> {}x{}; grid = ceil(512/tile)^2 tiles",
@@ -114,7 +116,7 @@ fn main() -> TractResult<()> {
             let reps = if threads >= 8 { 5 } else { 3 };
             for _ in 0..reps {
                 let t = Instant::now();
-                std::hint::black_box(zensr_micro::spanf_x4_tiled(
+                std::hint::black_box(zensr::micro::spanf_x4_tiled(
                     &model, &input, h, wd, threads, tile,
                 ));
                 ts.push(t.elapsed().as_secs_f64() * 1e3);

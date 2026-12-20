@@ -5,7 +5,8 @@
 //! Interior columns run vector FMA (loads at x-1/x/x+1 are guarded by
 //! `x + W + 1 <= wd`); the x edges and non-multiple tails run scalar.
 
-use crate::{SpanfWeights, CAT_CH, FC, NEAR_CH, S2};
+#[cfg(feature = "upscale-core")]
+use super::spanf::{CAT_CH, FC, NEAR_CH, S2, Scratch, SpanfModel, SpanfWeights};
 use archmage::prelude::*;
 
 // WASM uses the engine's relaxed madd when enabled at module build time, and
@@ -26,6 +27,7 @@ macro_rules! cnn_madd {
 macro_rules! define_kernels {
     ($modname:ident, $vec:ident, $bnd:ident, $w:expr) => {
         pub(crate) mod $modname {
+            #[cfg(feature = "upscale-core")]
             use super::*;
             use magetypes::simd::backends::$bnd as Backend;
             use magetypes::simd::generic::$vec as V;
@@ -45,6 +47,7 @@ macro_rules! define_kernels {
             /// arithmetic; `strict-fma` retains this reference math. The clamps use
             /// `max_fast`/`min_fast` (x86 `maxps`/`minps` semantics), so a NaN input
             /// yields the second operand (`lo`) on every backend.
+            #[cfg(feature = "upscale-core")]
             #[inline(always)]
             pub(crate) fn exp_midp_portable<T: Backend>(token: T, v: V<T>) -> V<T> {
                 const C0: f32 = 1.0;
@@ -116,14 +119,14 @@ macro_rules! define_kernels {
                 assert!(cin * 3 <= 192, "conv3x3: cin {cin} exceeds rowtab capacity");
                 let q = oc0 / 4;
                 let qbase = q * cin * 36; // cin * 3ky * 12
-                                          // (row, weights) pairs for this output row, built ONCE and then
-                                          // walked by iterator. Indexing `rowtab[ic*3+ky]` and re-slicing
-                                          // `wts[o..o+12]` inside the tile loop cost a bounds check each,
-                                          // per (ic,ky), per tile — and the profile put 28% of this
-                                          // kernel's samples in branch/compare. Pairing them here turns
-                                          // both into pointer bumps. Order of iteration, and therefore of
-                                          // FP accumulation, is identical to the previous nesting, so the
-                                          // output is bit-identical (goldens unchanged).
+                // (row, weights) pairs for this output row, built ONCE and then
+                // walked by iterator. Indexing `rowtab[ic*3+ky]` and re-slicing
+                // `wts[o..o+12]` inside the tile loop cost a bounds check each,
+                // per (ic,ky), per tile — and the profile put 28% of this
+                // kernel's samples in branch/compare. Pairing them here turns
+                // both into pointer bumps. Order of iteration, and therefore of
+                // FP accumulation, is identical to the previous nesting, so the
+                // output is bit-identical (goldens unchanged).
                 const ZERO12: [f32; 12] = [0.0; 12];
                 let mut taps: [(&[f32], &[f32; 12]); 192] = [(&[], &ZERO12); 192];
                 let mut ntap = 0usize;
@@ -231,18 +234,18 @@ macro_rules! define_kernels {
                         x += W;
                     }
                 } // end channel block
-                  // Overlapped final tile: cover the columns past the last full
-                  // tile by re-running one tile ending at wd-1. It OVERLAPS
-                  // columns the main loop already wrote, so it stores the
-                  // COMPLETE sum — and `tile_complete` computes that sum with the
-                  // main loop's own per-block sequence, so the overlapped columns
-                  // are rewritten with the same bits and the new ones get the
-                  // value a wider row would give them. (One chain over every tap
-                  // here instead made these columns depend on wd and on the vector
-                  // width whenever cin > IC_BLOCK: tiled and whole-image runs, and
-                  // the AVX2 and AVX-512 tiers, disagreed in the last bit, and
-                  // after quantisation in final pixels.) One tile per row, so
-                  // touching all cin*3 pages here costs little.
+                // Overlapped final tile: cover the columns past the last full
+                // tile by re-running one tile ending at wd-1. It OVERLAPS
+                // columns the main loop already wrote, so it stores the
+                // COMPLETE sum — and `tile_complete` computes that sum with the
+                // main loop's own per-block sequence, so the overlapped columns
+                // are rewritten with the same bits and the new ones get the
+                // value a wider row would give them. (One chain over every tap
+                // here instead made these columns depend on wd and on the vector
+                // width whenever cin > IC_BLOCK: tiled and whole-image runs, and
+                // the AVX2 and AVX-512 tiers, disagreed in the last bit, and
+                // after quantisation in final pixels.) One tile per row, so
+                // touching all cin*3 pages here costs little.
                 if wd % W != 0 && wd >= W {
                     let xl = wd - W;
                     let acc = tile_complete(token, taps, nky, cin, bias, oc0, xl);
@@ -324,6 +327,7 @@ macro_rules! define_kernels {
 
             /// Grouped conv_near: 48 out channels, ic = oc/16, no bias.
             /// Register accumulator per x-tile over the <=3 vertical taps.
+            #[cfg(feature = "upscale-core")]
             #[inline(always)]
             pub(crate) fn conv_near<T: Backend>(
                 token: T,
@@ -400,6 +404,7 @@ macro_rules! define_kernels {
 
             /// conv1x1 over a virtual concat of sources (no materialized cat).
             /// Weights are PACKED quad-major [q][wi][4] (pack_conv1x1).
+            #[cfg(feature = "upscale-core")]
             #[inline(always)]
             #[allow(clippy::too_many_arguments)]
             pub(crate) fn conv1x1_multi<T: Backend>(
@@ -483,6 +488,7 @@ macro_rules! define_kernels {
             }
 
             /// In-place SiLU: v * sigmoid(v).
+            #[cfg(feature = "upscale-core")]
             #[inline(always)]
             pub(crate) fn silu<T: Backend>(token: T, data: &mut [f32]) {
                 const W: usize = $w;
@@ -547,6 +553,7 @@ macro_rules! define_kernels {
             }
 
             /// out = (a + skip) * (sigmoid(a) - 0.5)
+            #[cfg(feature = "upscale-core")]
             #[inline(always)]
             pub(crate) fn gate<T: Backend>(token: T, a: &[f32], skip: &[f32], out: &mut [f32]) {
                 const W: usize = $w;
@@ -793,18 +800,22 @@ macro_rules! define_kernels {
                 // Border frame: scalar direct conv, the same at every position.
                 for oc in 0..cout {
                     for x in 0..wd {
-                        out[oc * cs + x] =
-                            crate::wino::direct_px(inp, cin, raw, bias[oc], oc, 0, x, h, wd, cs);
+                        out[oc * cs + x] = super::super::wino::direct_px(
+                            inp, cin, raw, bias[oc], oc, 0, x, h, wd, cs,
+                        );
                         let y = h - 1;
-                        out[oc * cs + y * wd + x] =
-                            crate::wino::direct_px(inp, cin, raw, bias[oc], oc, y, x, h, wd, cs);
+                        out[oc * cs + y * wd + x] = super::super::wino::direct_px(
+                            inp, cin, raw, bias[oc], oc, y, x, h, wd, cs,
+                        );
                     }
                     for y in 1..h.saturating_sub(1) {
-                        out[oc * cs + y * wd] =
-                            crate::wino::direct_px(inp, cin, raw, bias[oc], oc, y, 0, h, wd, cs);
+                        out[oc * cs + y * wd] = super::super::wino::direct_px(
+                            inp, cin, raw, bias[oc], oc, y, 0, h, wd, cs,
+                        );
                         let x = wd - 1;
-                        out[oc * cs + y * wd + x] =
-                            crate::wino::direct_px(inp, cin, raw, bias[oc], oc, y, x, h, wd, cs);
+                        out[oc * cs + y * wd + x] = super::super::wino::direct_px(
+                            inp, cin, raw, bias[oc], oc, y, x, h, wd, cs,
+                        );
                     }
                 }
                 if h < 3 || wd < 3 {
@@ -963,6 +974,7 @@ macro_rules! define_kernels {
                 }
             }
 
+            #[cfg(feature = "upscale-core")]
             #[inline(always)]
             #[allow(clippy::too_many_arguments)]
             pub(crate) fn spab<T: Backend>(
@@ -1011,6 +1023,7 @@ macro_rules! define_kernels {
             }
 
             /// Whole SPANF forward into `out` ([3, 4h, 4w]) using caller scratch.
+            #[cfg(feature = "upscale-core")]
             #[inline(always)]
             pub(crate) fn forward<T: Backend>(
                 token: T,
@@ -1018,8 +1031,8 @@ macro_rules! define_kernels {
                 h: usize,
                 wd: usize,
                 w: &SpanfWeights,
-                pk: &crate::SpanfModel,
-                sc: &mut crate::Scratch,
+                pk: &SpanfModel,
+                sc: &mut Scratch,
                 out: &mut [f32],
             ) {
                 let plane = h * wd;
@@ -1041,7 +1054,7 @@ macro_rules! define_kernels {
                     wd,
                     cs,
                 );
-                crate::nan_debug("near", &sc.near);
+                super::super::nan_debug("near", &sc.near);
 
                 spab(
                     token,
@@ -1058,7 +1071,7 @@ macro_rules! define_kernels {
                     wd,
                     cs,
                 );
-                crate::nan_debug("b1", &sc.b1);
+                super::super::nan_debug("b1", &sc.b1);
 
                 sc.b_out[..span_fc].copy_from_slice(&sc.b1[..span_fc]);
                 for bi in 1..5 {
@@ -1078,7 +1091,7 @@ macro_rules! define_kernels {
                         cs,
                     );
                     core::mem::swap(&mut sc.b_out, &mut sc.cur);
-                    crate::nan_debug("block", &sc.b_out);
+                    super::super::nan_debug("block", &sc.b_out);
                 }
 
                 conv1x1_multi(
@@ -1096,7 +1109,7 @@ macro_rules! define_kernels {
                     plane,
                     cs,
                 );
-                crate::nan_debug("catd", &sc.catd);
+                super::super::nan_debug("catd", &sc.catd);
                 conv3x3(
                     token,
                     &sc.catd,
@@ -1109,8 +1122,8 @@ macro_rules! define_kernels {
                     wd,
                     cs,
                 );
-                crate::nan_debug("pre", &sc.pre);
-                crate::pixel_shuffle4_strided(&sc.pre, cs, out, h, wd);
+                super::super::nan_debug("pre", &sc.pre);
+                super::super::spanf::pixel_shuffle4_strided(&sc.pre, cs, out, h, wd);
             }
         }
     };
@@ -1128,6 +1141,7 @@ mod sealed {
     /// Bridges 4-wide (`k4`: neon/wasm128/scalar), 8-wide (`k8`: v3), and 16-wide (`k16`: v4/v4x)
     /// SPANF kernel instantiations so a single `#[attune]` body serves every tier.
     pub(crate) trait SpanfTier: Copy {
+        #[cfg(feature = "upscale-core")]
         fn silu(self, data: &mut [f32]);
         fn prelu(self, data: &mut [f32], slopes: &[f32], channels: usize, plane: usize, cs: usize);
         #[allow(clippy::too_many_arguments)]
@@ -1143,7 +1157,9 @@ mod sealed {
             wd: usize,
             cs: usize,
         );
+        #[cfg(feature = "upscale-core")]
         fn gate(self, a: &[f32], skip: &[f32], out: &mut [f32]);
+        #[cfg(feature = "upscale-core")]
         #[allow(clippy::too_many_arguments)]
         fn conv1x1_multi(
             self,
@@ -1204,6 +1220,7 @@ mod sealed {
             oy: usize,
             wino_buf: &mut Vec<f32>,
         );
+        #[cfg(feature = "upscale-core")]
         #[allow(clippy::too_many_arguments)]
         fn forward(
             self,
@@ -1211,8 +1228,8 @@ mod sealed {
             h: usize,
             wd: usize,
             w: &SpanfWeights,
-            pk: &crate::SpanfModel,
-            sc: &mut crate::Scratch,
+            pk: &SpanfModel,
+            sc: &mut Scratch,
             out: &mut [f32],
         );
     }
@@ -1221,6 +1238,7 @@ mod sealed {
         ($mod:ident, $tok:ty $(, #[cfg($meta:meta)])?) => {
             $(#[cfg($meta)])?
             impl SpanfTier for $tok {
+                #[cfg(feature = "upscale-core")]
                 #[inline(always)]
                 fn silu(self, data: &mut [f32]) {
                     $mod::silu(self, data);
@@ -1251,10 +1269,12 @@ mod sealed {
                 ) {
                     $mod::conv3x3(self, inp, cin, packed, bias, out, cout, h, wd, cs);
                 }
+                #[cfg(feature = "upscale-core")]
                 #[inline(always)]
                 fn gate(self, a: &[f32], skip: &[f32], out: &mut [f32]) {
                     $mod::gate(self, a, skip, out);
                 }
+                #[cfg(feature = "upscale-core")]
                 #[inline(always)]
                 fn conv1x1_multi(
                     self,
@@ -1327,6 +1347,7 @@ mod sealed {
                         self, inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy, wino_buf,
                     );
                 }
+                #[cfg(feature = "upscale-core")]
                 #[inline(always)]
                 fn forward(
                     self,
@@ -1334,8 +1355,8 @@ mod sealed {
                     h: usize,
                     wd: usize,
                     w: &SpanfWeights,
-                    pk: &crate::SpanfModel,
-                    sc: &mut crate::Scratch,
+                    pk: &SpanfModel,
+                    sc: &mut Scratch,
                     out: &mut [f32],
                 ) {
                     $mod::forward(self, input, h, wd, w, pk, sc, out);
@@ -1362,11 +1383,13 @@ mod sealed {
 
 // --- kernel-level dispatch shims for parity tests -------------------------
 
+#[cfg(feature = "upscale-core")]
 #[attune(_*_t, +v4x(cfg(avx512)))]
 fn silu_only_impl(token: Token, data: &mut [f32]) {
     <Token as sealed::SpanfTier>::silu(token, data);
 }
 /// SiLU through the same dispatch the full forward uses (test/bisect entry).
+#[cfg(feature = "upscale-core")]
 pub fn silu_dispatch(data: &mut [f32]) {
     attuned!(
         silu_only_impl(data),
@@ -1425,11 +1448,13 @@ fn conv3x3_lay(
     <Token as sealed::SpanfTier>::conv3x3(token, inp, cin, packed, bias, out, cout, h, wd, cs);
 }
 
+#[cfg(feature = "upscale-core")]
 #[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
 fn gate_lay(token: Token, a: &[f32], skip: &[f32], out: &mut [f32]) {
     <Token as sealed::SpanfTier>::gate(token, a, skip, out);
 }
 
+#[cfg(feature = "upscale-core")]
 #[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn conv1x1_gen_lay(
@@ -1589,7 +1614,9 @@ pub(crate) fn conv3x3_wino_dispatch_with_scratch(
     wino_buf: &mut Vec<f32>,
 ) {
     attuned!(
-        wino_scratch_lay(inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy, wino_buf),
+        wino_scratch_lay(
+            inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy, wino_buf
+        ),
         [
             v4x_t(cfg(avx512)),
             v4_t(cfg(tier_v4)),
@@ -1601,6 +1628,7 @@ pub(crate) fn conv3x3_wino_dispatch_with_scratch(
     );
 }
 
+#[cfg(feature = "upscale-core")]
 pub(crate) fn silu_all_dispatch(data: &mut [f32]) {
     attuned!(
         silu_only_impl(data),
@@ -1608,6 +1636,7 @@ pub(crate) fn silu_all_dispatch(data: &mut [f32]) {
     );
 }
 
+#[cfg(feature = "upscale-core")]
 pub(crate) fn gate_all_dispatch(a: &[f32], skip: &[f32], out: &mut [f32]) {
     attuned!(
         gate_lay(a, skip, out),
@@ -1622,6 +1651,7 @@ pub(crate) fn gate_all_dispatch(a: &[f32], skip: &[f32], out: &mut [f32]) {
     );
 }
 
+#[cfg(feature = "upscale-core")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn conv1x1_gen_dispatch(
     srcs: &[(&[f32], usize)],
@@ -1659,7 +1689,7 @@ fn conv3x3_only_impl(
     h: usize,
     wd: usize,
 ) {
-    let packed = crate::pack_conv3x3(wts, cin, cout);
+    let packed = super::pack_conv3x3(wts, cin, cout);
     <Token as sealed::SpanfTier>::conv3x3(token, inp, cin, &packed, bias, out, cout, h, wd, h * wd);
 }
 /// conv3x3 through full dispatch (test/bisect entry; takes RAW layout weights).
@@ -1681,6 +1711,7 @@ pub fn conv3x3_dispatch(
 }
 
 // k4 (`f32x4`) on neon/wasm128/scalar; k8 (`f32x8`) on v3; k16 (`f32x16`) on v4/v4x.
+#[cfg(feature = "upscale-core")]
 #[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn spanf_forward_impl(
@@ -1689,20 +1720,21 @@ fn spanf_forward_impl(
     h: usize,
     wd: usize,
     w: &SpanfWeights,
-    pk: &crate::SpanfModel,
-    sc: &mut crate::Scratch,
+    pk: &SpanfModel,
+    sc: &mut Scratch,
     out: &mut [f32],
 ) {
     <Token as sealed::SpanfTier>::forward(token, input, h, wd, w, pk, sc, out);
 }
 
 /// Dispatching whole-forward on caller-provided model + scratch (tiling entry).
+#[cfg(feature = "upscale-core")]
 pub(crate) fn forward_dispatch(
     input: &[f32],
     h: usize,
     wd: usize,
-    model: &crate::SpanfModel,
-    sc: &mut crate::Scratch,
+    model: &SpanfModel,
+    sc: &mut Scratch,
     out: &mut [f32],
 ) {
     let w = model.weights();
@@ -1722,11 +1754,12 @@ pub(crate) fn forward_dispatch(
 /// SIMD SPANF x4 forward with runtime dispatch. Convenience path: builds a
 /// transient model+scratch per call (use `SpanfModel` + `spanf_x4_tiled` or
 /// `forward_dispatch` for repeated/tiled inference).
+#[cfg(feature = "upscale-core")]
 pub fn spanf_x4_simd(input: &[f32], h: usize, wd: usize, w: &SpanfWeights) -> Vec<f32> {
     let plane = h * wd;
     assert_eq!(input.len(), 3 * plane);
     // Rebuild the raw buffer from the borrowed views to construct the model.
-    let mut raw = Vec::with_capacity(crate::TOTAL_FLOATS);
+    let mut raw = Vec::with_capacity(super::spanf::TOTAL_FLOATS);
     raw.extend_from_slice(w.conv_near);
     for b in &w.blocks {
         for (cw, cb) in b {
@@ -1738,15 +1771,15 @@ pub fn spanf_x4_simd(input: &[f32], h: usize, wd: usize, w: &SpanfWeights) -> Ve
     raw.extend_from_slice(w.conv_cat_b);
     raw.extend_from_slice(w.conv2_w);
     raw.extend_from_slice(w.conv2_b);
-    let model = crate::SpanfModel::new(raw).expect("weights validated");
-    let mut sc = crate::Scratch::new(h, wd);
+    let model = SpanfModel::new(raw).expect("weights validated");
+    let mut sc = Scratch::new(h, wd);
     let mut out = vec![0.0f32; 3 * plane * 16];
     forward_dispatch(input, h, wd, &model, &mut sc, &mut out);
     out
 }
 
 /// Tier-forced variants for debugging/bench isolation.
-#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+#[cfg(all(feature = "upscale-core", target_arch = "x86_64", feature = "avx512"))]
 pub fn spanf_x4_simd_force_v4x(
     input: &[f32],
     h: usize,
@@ -1761,7 +1794,7 @@ pub fn spanf_x4_simd_force_v4x(
     Some(out)
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "tier_v4"))]
+#[cfg(all(feature = "upscale-core", target_arch = "x86_64", feature = "tier_v4"))]
 pub fn spanf_x4_simd_force_v4(
     input: &[f32],
     h: usize,
@@ -1776,7 +1809,7 @@ pub fn spanf_x4_simd_force_v4(
     Some(out)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(feature = "upscale-core", target_arch = "x86_64"))]
 pub fn spanf_x4_simd_force_v3(
     input: &[f32],
     h: usize,
@@ -1792,13 +1825,9 @@ pub fn spanf_x4_simd_force_v3(
     Some(out)
 }
 
-#[cfg(target_arch = "x86_64")]
-fn force_setup(
-    w: &SpanfWeights,
-    h: usize,
-    wd: usize,
-) -> (crate::SpanfModel, crate::Scratch, Vec<f32>) {
-    let mut raw = Vec::with_capacity(crate::TOTAL_FLOATS);
+#[cfg(all(feature = "upscale-core", target_arch = "x86_64"))]
+fn force_setup(w: &SpanfWeights, h: usize, wd: usize) -> (SpanfModel, Scratch, Vec<f32>) {
+    let mut raw = Vec::with_capacity(super::spanf::TOTAL_FLOATS);
     raw.extend_from_slice(w.conv_near);
     for b in &w.blocks {
         for (cw, cb) in b {
@@ -1810,8 +1839,8 @@ fn force_setup(
     raw.extend_from_slice(w.conv_cat_b);
     raw.extend_from_slice(w.conv2_w);
     raw.extend_from_slice(w.conv2_b);
-    let model = crate::SpanfModel::new(raw).expect("weights validated");
-    let sc = crate::Scratch::new(h, wd);
+    let model = SpanfModel::new(raw).expect("weights validated");
+    let sc = Scratch::new(h, wd);
     let out = vec![0.0f32; 3 * h * wd * 16];
     (model, sc, out)
 }

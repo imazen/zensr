@@ -91,7 +91,7 @@ pub fn effective_threads(requested: usize) -> usize {
 /// cache-resident toy loop would not show.
 fn unit(inp: &[f32], wts: &[f32], bias: &[f32], out: &mut [f32], reps: usize) {
     for _ in 0..reps {
-        crate::simd::conv3x3_dispatch(inp, CH, wts, bias, out, CH, SIDE, SIDE);
+        super::simd::conv3x3_dispatch(inp, CH, wts, bias, out, CH, SIDE, SIDE);
         // Defeat any attempt to hoist the call out of the loop.
         std::hint::black_box(&out[0]);
     }

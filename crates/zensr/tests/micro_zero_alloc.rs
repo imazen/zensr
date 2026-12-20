@@ -1,13 +1,13 @@
 //! Bitwise parity and zero-allocation verification for `zensr-micro` workspaces.
 #![forbid(unsafe_code)]
 
-use zensr_micro::adopted::{AdoptedModel, ModelWorkspace};
-use zensr_micro::consist::{
-    project_chroma_420, project_chroma_420_with_scratch, rgb_to_ycbcr_planes,
-    rgb_to_ycbcr_planes_inplace, ycbcr_to_rgb_planes, ycbcr_to_rgb_planes_inplace, ChromaScratch,
-    CoeffOrder, CoeffView, ProjectionConfig,
+use zensr::micro::adopted::{AdoptedModel, ModelWorkspace};
+use zensr::micro::consist::{
+    ChromaScratch, CoeffOrder, CoeffView, ProjectionConfig, project_chroma_420,
+    project_chroma_420_with_scratch, rgb_to_ycbcr_planes, rgb_to_ycbcr_planes_inplace,
+    ycbcr_to_rgb_planes, ycbcr_to_rgb_planes_inplace,
 };
-use zensr_micro::guards::{guarded_merge, guarded_merge_with_scratch, GuardConfig, GuardScratch};
+use zensr::micro::guards::{GuardConfig, GuardScratch, guarded_merge, guarded_merge_with_scratch};
 
 #[global_allocator]
 static ALLOC: zenbench::HeapProfiler = zenbench::HeapProfiler::system();
@@ -66,8 +66,7 @@ fn compact_canon4_workspace_is_bit_exact_and_zero_alloc() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../models/adopted/dejpeg_rt24i_canon4");
-    let weights =
-        zensr_micro::decode_all_f16(&std::fs::read(root.join("weights_f16.raw")).unwrap());
+    let weights = zensr::decode_all_f16(&std::fs::read(root.join("weights_f16.raw")).unwrap());
     let model = AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
 
     // Cold pre-sized workspace: 0 allocations even on the very first tile call.
@@ -116,6 +115,7 @@ fn compact_canon4_workspace_is_bit_exact_and_zero_alloc() {
     assert_bits_eq(&mt_out, &expected_tiled, "canon4 2T upscale_tiled_into");
 }
 
+#[cfg(feature = "upscale-core")]
 #[test]
 fn span48_workspace_is_bit_exact_and_zero_alloc() {
     if test_process::run_in_child("span48_workspace_is_bit_exact_and_zero_alloc") {

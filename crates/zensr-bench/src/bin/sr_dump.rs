@@ -12,8 +12,8 @@
 //! Usage: sr_dump <corpus-root> <outdir> [sub=renders] [crop=512]
 
 use std::path::PathBuf;
+use zensr::micro::{spanf_x4_tiled, SpanfModel};
 use zensr_bench::*;
-use zensr_micro::{spanf_x4_tiled, SpanfModel};
 
 fn main() {
     let mut args = std::env::args().skip(1);

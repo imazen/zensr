@@ -55,12 +55,12 @@ fn costs(suite: &mut Suite) {
     )
     .unwrap();
     let bytes = fs::read("models/adopted/dejpeg_rt24i_canon4/weights_f16.raw").unwrap();
-    let weights = zensr_micro::decode_all_f16(&bytes);
+    let weights = zensr::micro::decode_all_f16(&bytes);
     let model =
-        Arc::new(zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap());
+        Arc::new(zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap());
     let restorer = Arc::new(Restorer::new().with_tier(
         Budget::Quality,
-        zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap(),
+        zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap(),
     ));
     let mut count = 0;
     for line in manifest.lines().skip(1) {

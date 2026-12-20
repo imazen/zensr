@@ -1,5 +1,4 @@
 """Cross-language container fixtures use the committed canon4 source artifact."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,8 @@ class ContainerTests(unittest.TestCase):
             data = m.pack(MODEL, policy, "realtime")
             self.assertEqual(data, m.pack(MODEL, policy, "realtime"))
             info = m.inspect_bytes(data)
-            self.assertEqual(info["weights_sha256"], m.CANON4)
+            self.assertEqual(info["format_version"], 2)
+            self.assertEqual(info["weights_xxh3_128"], m.CANON4)
             self.assertEqual(info["weights_bytes"], 86406)
             self.assertEqual(data[-86406:], (MODEL / "weights_f16.raw").read_bytes())
             self.assertEqual(info["name"], MODEL.name)
@@ -59,18 +59,18 @@ class ContainerTests(unittest.TestCase):
             (path / "meta.json").write_text(json.dumps(meta))
             (path / "weights.raw").write_bytes(bytes(count*4))
             info = m.inspect_bytes(m.pack(path, "manual", "quality"))
-            self.assertEqual((info["architecture"], info["scale"]), ("span48",2))
+            self.assertEqual((info["architecture"], info["scale"]), ("span48", 2))
 
     def test_metadata_is_part_of_calibration_identity(self):
         data = m.pack(MODEL, "canon4", "realtime")
         _, _, meta_size, policy_size, _ = struct.unpack_from("<8sIIQQ", data)
-        meta = data[64:64+meta_size]
-        policy = data[64+meta_size:64+meta_size+policy_size]
-        self.assertEqual(policy[62:94], hashlib.sha256(meta+data[-86406:]).digest())
+        meta = data[m.HEADER:m.HEADER+meta_size]
+        policy = data[m.HEADER+meta_size:m.HEADER+meta_size+policy_size]
+        self.assertEqual(policy[62:78], m.xxh3_128(meta + data[-86406:]))
 
     def test_checksum_and_truncation(self):
         data = m.pack(MODEL, "canon4", "realtime")
-        for n in (0, 1, 63, 64, len(data)-1):
+        for n in (0, 1, 47, 48, len(data)-1):
             with self.assertRaises(ValueError):
                 m.inspect_bytes(data[:n])
         data = bytearray(data)

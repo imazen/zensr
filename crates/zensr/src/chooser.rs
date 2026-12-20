@@ -1,5 +1,5 @@
 //! Content-class chooser: routes decoded JPEGs to the photo or graphics
-//! specialist model (feature `chooser`).
+//! specialist model (feature `smart-jpeg-restoration`).
 //!
 //! A 21-feature logistic rule over zenanalyze features, fit 2026-07-26 on
 //! compressed-then-decoded 512px crops (turbo 420, q35/75/92) of the
@@ -187,7 +187,7 @@ pub fn classify_rgb8(rgb: &[u8], w: usize, h: usize) -> ChooserReport {
     })
 }
 
-#[cfg(all(test, feature = "chooser"))]
+#[cfg(all(test, feature = "smart-jpeg-restoration"))]
 mod tests {
     use super::*;
 

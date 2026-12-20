@@ -20,7 +20,7 @@ fn ssim2(a: &Rgb8Img, b: &Rgb8Img) -> f64 {
     )
     .expect("SSIMULACRA2")
 }
-use zensr_micro::adopted::AdoptedModel;
+use zensr::micro::adopted::AdoptedModel;
 use zensr_zenjpeg::{
     RestoreConfig,
     api::{Budget, Outcome, Restorer},

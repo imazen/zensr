@@ -10,7 +10,7 @@
 //! or to check what the uncapped rule would have picked (`=4096`).
 fn main() {
     let t = std::time::Instant::now();
-    let sat = zensr_micro::thread_saturation();
+    let sat = zensr::micro::thread_saturation();
     let probe_ms = t.elapsed().as_secs_f64() * 1e3;
     let hw = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -25,6 +25,6 @@ fn main() {
     );
     println!("{:>10}  {:>9}", "requested", "effective");
     for r in [1usize, 2, 4, 8, 12, 16, 28, 32, 64] {
-        println!("{r:>10}  {:>9}", zensr_micro::effective_threads(r));
+        println!("{r:>10}  {:>9}", zensr::micro::effective_threads(r));
     }
 }

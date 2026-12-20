@@ -21,11 +21,11 @@ fn f64s(out: &mut Vec<u8>, values: &[f64]) {
 }
 fn seal(metadata: &[u8], policy: &[u8], weights: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::from(*MAGIC);
-    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(FORMAT_VERSION.to_le_bytes());
     bytes.extend((metadata.len() as u32).to_le_bytes());
     bytes.extend((policy.len() as u64).to_le_bytes());
     bytes.extend((weights.len() as u64).to_le_bytes());
-    bytes.extend([0; 32]);
+    bytes.extend([0; 16]);
     bytes.extend(metadata);
     bytes.extend(policy);
     bytes.extend(weights);
@@ -33,10 +33,8 @@ fn seal(metadata: &[u8], policy: &[u8], weights: &[u8]) -> Vec<u8> {
     bytes
 }
 fn checksum(bytes: &mut [u8]) {
-    let mut hash = Sha256::new();
-    hash.update(&bytes[..32]);
-    hash.update(&bytes[64..]);
-    bytes[32..64].copy_from_slice(&hash.finalize());
+    let digest = xxh3_128_parts(&bytes[..32], &bytes[HEADER..]);
+    bytes[32..HEADER].copy_from_slice(&digest);
 }
 
 pub(crate) fn canon4_bytes(mode: u8) -> Vec<u8> {
@@ -58,10 +56,7 @@ pub(crate) fn canon4_bytes(mode: u8) -> Vec<u8> {
             0.35, 0.10, 0.06, 0.15, 0.35, 0.45, 0.45, 0.5, 1.5, 0.25, 6.0,
         ],
     );
-    let mut identity = Sha256::new();
-    identity.update(&meta);
-    identity.update(weights);
-    policy.extend_from_slice(&identity.finalize());
+    policy.extend_from_slice(&xxh3_128_parts(&meta, weights));
     if mode != 0 {
         f32s(
             &mut policy,
@@ -98,9 +93,9 @@ pub(crate) fn canon4_bytes(mode: u8) -> Vec<u8> {
         }
     }
     if mode == 1 {
-        policy.extend_from_slice(&Sha256::digest(include_bytes!(
-            "decoded_router_features.rs"
-        )));
+        policy.extend_from_slice(
+            &zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes(),
+        );
         f64s(&mut policy, &candidate::MEAN);
         f64s(&mut policy, &candidate::SCALE);
         f64s(&mut policy, &candidate::GAIN);
@@ -127,13 +122,13 @@ fn error(bytes: &[u8]) -> String {
     ModelBundle::from_bytes(bytes).err().expect("must reject")
 }
 fn policy_start(bytes: &[u8]) -> usize {
-    64 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize
+    HEADER + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize
 }
 
 #[test]
 fn corruption_and_model_identity_are_rejected() {
     let original = canon4_bytes(2);
-    for n in [0, 1, 8, 31, 32, 63, 64, original.len() - 1] {
+    for n in [0, 1, 8, 31, 32, 47, 48, original.len() - 1] {
         assert!(ModelBundle::from_bytes(&original[..n]).is_err());
     }
     let mut bytes = original.clone();
@@ -148,7 +143,7 @@ fn corruption_and_model_identity_are_rejected() {
     checksum(&mut bytes);
     assert!(error(&bytes).contains("calibration belongs"));
     let mut bytes = original.clone();
-    bytes[66] ^= 1;
+    bytes[HEADER + 2] ^= 1;
     checksum(&mut bytes);
     assert!(error(&bytes).contains("calibration belongs"));
     let mut bytes = original.clone();
@@ -194,7 +189,7 @@ fn manual_policy_requires_an_explicit_choice() {
 fn malformed_calibrated_payloads_are_rejected() {
     let original = canon4_bytes(2);
     let p = policy_start(&original);
-    let curves = p + 94 + 28;
+    let curves = p + 78 + 28;
     // Count and sortedness must be validated even with a valid file checksum.
     let mut bytes = original.clone();
     bytes[curves..curves + 2].copy_from_slice(&0u16.to_le_bytes());
@@ -242,7 +237,7 @@ fn coefficient_container_preserves_existing_pixels_and_policy() {
         .unwrap()
         .into_restorer()
         .unwrap();
-    let raw = zensr_micro::decode_all_f16(include_bytes!(
+    let raw = zensr::decode_all_f16(include_bytes!(
         "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
     ));
     let legacy = Restorer::new().with_tier(
@@ -285,7 +280,7 @@ fn decoded_container_preserves_default_decisions_and_pixels() {
         .unwrap()
         .into_restorer()
         .unwrap();
-    let raw = zensr_micro::decode_all_f16(include_bytes!(
+    let raw = zensr::decode_all_f16(include_bytes!(
         "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
     ));
     let legacy = Restorer::new().with_tier(
@@ -316,7 +311,7 @@ fn decoded_container_requires_feature_support() {
 fn f32_colour_and_sr_metadata_follow_the_model() {
     let bytes = canon4_bytes(0);
     let p = policy_start(&bytes);
-    let policy = &bytes[p..p + 94];
+    let policy = &bytes[p..p + 78];
     for (arch, nf, nc, scale, space) in [
         (1, 4, 0, 1, 0),
         (1, 4, 0, 2, 1),
@@ -429,9 +424,9 @@ fn model_router_and_pipeline_values_control_the_request() {
 #[test]
 fn bad_router_schema_scales_and_categories_fail_loading() {
     let original = canon4_bytes(1);
-    let schema = Sha256::digest(include_bytes!("decoded_router_features.rs"));
+    let schema = zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes();
     let offset = original
-        .windows(32)
+        .windows(16)
         .position(|w| w == schema.as_slice())
         .unwrap();
     let mut bytes = original.clone();
@@ -439,17 +434,17 @@ fn bad_router_schema_scales_and_categories_fail_loading() {
     checksum(&mut bytes);
     assert!(error(&bytes).contains("feature schema"));
     let mut bytes = original.clone();
-    let scale = offset + 32 + 37 * 8;
+    let scale = offset + 16 + 37 * 8;
     bytes[scale..scale + 8].copy_from_slice(&0f64.to_le_bytes());
     checksum(&mut bytes);
     assert!(error(&bytes).contains("dimensions or scale"));
     let mut bytes = original.clone();
-    let risk = offset + 32 + (37 + 37 + 47) * 8;
+    let risk = offset + 16 + (37 + 37 + 47) * 8;
     bytes[risk..risk + 8].copy_from_slice(&f64::NAN.to_le_bytes());
     checksum(&mut bytes);
     assert!(error(&bytes).contains("non-finite router"));
     let mut bytes = original;
-    let cats = offset + 32 + (37 + 37 + 47 + 47 + 4) * 8;
+    let cats = offset + 16 + (37 + 37 + 47 + 47 + 4) * 8;
     bytes[cats] = 0;
     checksum(&mut bytes);
     assert!(error(&bytes).contains("category count"));

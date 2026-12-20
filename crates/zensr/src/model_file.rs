@@ -1,41 +1,54 @@
-//! Versioned, weight-bound runtime model containers (`.zensr` files).
+//! Versioned, weight-bound runtime model containers (`.zensr` files, format v2).
 //!
 //! Codec-independent loader matching `docs/MODEL_CONTAINER.md` and
-//! `tools/model_container.py`. Validates container integrity (SHA-256),
-//! weight/metadata binding, parameter bounds, and feature-schema hash before
-//! unpacking weights into [`AdoptedModel`].
+//! `tools/model_container.py`. Validates container integrity (XXH3-128 via
+//! `zenhash`), weight/metadata binding, parameter bounds, and feature-schema
+//! digest before unpacking weights into [`AdoptedModel`].
 
-use crate::api::{Budget, Content, Restorer};
-use crate::source::JpegInfo;
-use crate::{AdoptedModel, GuardConfig, ModelSpace, ProjectionConfig, RestoreError};
-use sha2::{Digest, Sha256};
+#[cfg(feature = "jpeg-restoration-core")]
+use crate::ProjectionConfig;
+#[cfg(feature = "jpeg-restoration-core")]
+use crate::api::{Content, Restorer};
+#[cfg(feature = "jpeg-restoration-core")]
+use crate::source::{EncoderFamily, JpegInfo};
+use crate::{AdoptedModel, Budget, GuardConfig, ModelSpace, RestoreError};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use whereat::{At, at};
 
 const MAGIC: &[u8; 8] = b"ZSRMODEL";
+const FORMAT_VERSION: u32 = 2;
 const LIMIT: usize = 64 * 1024 * 1024;
-const HEADER: usize = 64;
+/// 8B magic + 4B version + 4B meta_len + 8B policy_len + 8B weights_len + 16B XXH3-128.
+const HEADER: usize = 48;
 
 fn model_err(msg: impl Into<String>) -> At<RestoreError> {
     at!(RestoreError::Model(msg.into()))
+}
+
+fn xxh3_128_parts(a: &[u8], b: &[u8]) -> [u8; 16] {
+    let mut h = zenhash::Xxh3::new();
+    h.update(a);
+    h.update(b);
+    h.digest128().to_le_bytes()
 }
 
 /// A model, its input colour space, and its weight-bound runtime policy.
 ///
 /// Loading validates the entire file before unpacking weights. The CPU-dispatched
 /// model kernels pack weights once; reuse the loaded [`ModelBundle`] or the
-/// [`Restorer`] produced by [`ModelBundle::into_restorer`].
+/// [`Restorer`] produced by `ModelBundle::into_restorer`.
 pub struct ModelBundle {
     name: String,
     model: AdoptedModel,
     budget: Budget,
+    #[cfg_attr(not(feature = "jpeg-restoration-core"), allow(dead_code))]
     pub(crate) policy: Arc<RuntimePolicy>,
 }
 
 impl ModelBundle {
-    /// Load an entire `.zensr` container from memory. Unknown versions,
+    /// Load an entire `.zensr` v2 container from memory. Unknown versions,
     /// mismatched calibration, malformed or non-finite data, and unsupported
     /// feature identities return a traced [`RestoreError::Model`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, At<RestoreError>> {
@@ -43,7 +56,7 @@ impl ModelBundle {
             return Err(model_err("invalid model container header or size"));
         }
         let mut header = Reader(&bytes[8..32]);
-        if header.u32()? != 1 {
+        if header.u32()? != FORMAT_VERSION {
             return Err(model_err("unsupported model container version"));
         }
         let meta_len = header.u32()? as usize;
@@ -58,10 +71,7 @@ impl ModelBundle {
         if total != Some(bytes.len()) || meta_len > 4096 || policy_len > 64 * 1024 {
             return Err(model_err("invalid model container section lengths"));
         }
-        let mut digest = Sha256::new();
-        digest.update(&bytes[..32]);
-        digest.update(&bytes[HEADER..]);
-        if digest.finalize().as_slice() != &bytes[32..HEADER] {
+        if xxh3_128_parts(&bytes[..32], &bytes[HEADER..]) != bytes[32..HEADER] {
             return Err(model_err("model container checksum mismatch"));
         }
         let (meta_bytes, rest) = bytes[HEADER..].split_at(meta_len);
@@ -110,9 +120,21 @@ impl ModelBundle {
         if count.checked_mul(word) != Some(weights_len) {
             return Err(model_err("weights do not match model geometry"));
         }
+        #[cfg(not(feature = "upscale-core"))]
+        if arch == 2 {
+            return Err(model_err(
+                "Span48 model requires the `upscale-core` feature",
+            ));
+        }
+        #[cfg(not(feature = "upscale-core"))]
+        if scale != 1 {
+            return Err(model_err(
+                "x2/x4 Compact model requires the `upscale-core` feature",
+            ));
+        }
         let policy = RuntimePolicy::read(policy_bytes, meta_bytes, weights)?;
         let raw = if encoding == 1 {
-            zensr_micro::decode_all_f16(weights)
+            crate::micro::decode_all_f16(weights)
         } else {
             weights
                 .as_chunks::<4>()
@@ -127,7 +149,16 @@ impl ModelBundle {
         let mut model = if arch == 1 {
             AdoptedModel::load_compact(&raw, nf, nc, scale).map_err(model_err)?
         } else {
-            AdoptedModel::load_span48(&raw, scale).map_err(model_err)?
+            #[cfg(feature = "upscale-core")]
+            {
+                AdoptedModel::load_span48(&raw, scale).map_err(model_err)?
+            }
+            #[cfg(not(feature = "upscale-core"))]
+            {
+                return Err(model_err(
+                    "Span48 model requires the `upscale-core` feature",
+                ));
+            }
         };
         if space == 1 {
             model.set_space(ModelSpace::Ycbcr);
@@ -183,6 +214,7 @@ impl ModelBundle {
     /// weight-bound policy. JPEG restoration requires a ×1 model. Manual
     /// (uncalibrated, mode 0) containers require an explicit `Routing::Always`
     /// or `Routing::Never` request.
+    #[cfg(feature = "jpeg-restoration-core")]
     pub fn into_restorer(self) -> Result<Restorer, At<RestoreError>> {
         if self.model.scale != 1 {
             return Err(model_err("JPEG restoration requires a x1 model"));
@@ -191,6 +223,7 @@ impl ModelBundle {
     }
 }
 
+#[cfg_attr(not(feature = "jpeg-restoration-core"), allow(dead_code))]
 pub(crate) struct RuntimePolicy {
     pub mode: u8,
     pub tile: usize,
@@ -202,11 +235,11 @@ pub(crate) struct RuntimePolicy {
     pub graphic_threshold: f32,
     pub gates: [f32; 6],
     pub curves: [Vec<(f32, f32)>; 14],
-    #[cfg_attr(not(feature = "chooser"), allow(dead_code))]
+    #[cfg_attr(not(feature = "smart-jpeg-restoration"), allow(dead_code))]
     pub router: Option<Router>,
 }
 
-#[cfg_attr(not(feature = "chooser"), allow(dead_code))]
+#[cfg_attr(not(feature = "smart-jpeg-restoration"), allow(dead_code))]
 pub(crate) struct Router {
     pub mean: [f64; 37],
     pub scale: [f64; 37],
@@ -228,16 +261,17 @@ impl RuntimePolicy {
         }
         let tile = r.u32()? as usize;
         let deblock_max_quality = r.f32()?;
-        let mut guard = GuardConfig::default();
-        guard.residual_clamp = r.f32()?;
-        guard.texture_gate = match r.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(model_err("invalid guard flag")),
+        let guard = GuardConfig {
+            residual_clamp: r.f32()?,
+            texture_gate: match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(model_err("invalid guard flag")),
+            },
+            texture_alpha_min: r.f32()?,
+            texture_k: r.f32()?,
+            roundtrip_mae_max: r.f32()?,
         };
-        guard.texture_alpha_min = r.f32()?;
-        guard.texture_k = r.f32()?;
-        guard.roundtrip_mae_max = r.f32()?;
         let slack = r.f32s::<6>()?;
         let min_gain = r.f32()?;
         let conservative_margin = r.f32()?;
@@ -252,11 +286,8 @@ impl RuntimePolicy {
         {
             return Err(model_err("invalid runtime policy bounds"));
         }
-        let bound: [u8; 32] = r.take(32)?.try_into().unwrap();
-        let mut model_identity = Sha256::new();
-        model_identity.update(metadata);
-        model_identity.update(weights);
-        if mode != 0 && bound.as_slice() != model_identity.finalize().as_slice() {
+        let bound: [u8; 16] = r.take(16)?.try_into().unwrap();
+        if mode != 0 && bound != xxh3_128_parts(metadata, weights) {
             return Err(model_err(
                 "routing calibration belongs to different model metadata or weights",
             ));
@@ -284,15 +315,19 @@ impl RuntimePolicy {
             }
         }
         let router = if mode == 1 {
-            if !cfg!(feature = "chooser") {
-                return Err(model_err("model router requires chooser support"));
+            if !cfg!(feature = "smart-jpeg-restoration") {
+                return Err(model_err(
+                    "mode-1 decoded router container requires the `smart-jpeg-restoration` feature",
+                ));
             }
-            let schema = r.take(32)?;
-            #[cfg(feature = "chooser")]
-            if schema != Sha256::digest(include_bytes!("decoded_router_features.rs")).as_slice() {
+            let schema = r.take(16)?;
+            #[cfg(feature = "smart-jpeg-restoration")]
+            if schema
+                != zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes()
+            {
                 return Err(model_err("unsupported decoded feature schema"));
             }
-            #[cfg(not(feature = "chooser"))]
+            #[cfg(not(feature = "smart-jpeg-restoration"))]
             let _ = schema;
             let mean = r.f64s()?;
             let scale = r.f64s::<37>()?;
@@ -353,18 +388,18 @@ impl RuntimePolicy {
         })
     }
 
+    #[cfg(feature = "jpeg-restoration-core")]
     pub fn projection(&self, probe: &JpegInfo) -> ProjectionConfig {
-        let family = probe.encoder.as_str();
-        let relative = if family.starts_with("Cjpegli") {
+        let relative = if probe.encoder.is_cjpegli() {
             self.slack[2]
-        } else if family == "Mozjpeg" {
+        } else if probe.encoder == EncoderFamily::Mozjpeg {
             self.slack[1]
-        } else if crate::is_round_to_nearest_family(family) {
+        } else if probe.encoder.is_round_to_nearest() {
             self.slack[0]
         } else {
             self.slack[3]
         };
-        let absolute = if family.starts_with("Cjpegli") {
+        let absolute = if probe.encoder.is_cjpegli() {
             self.slack[4]
         } else {
             self.slack[5]
@@ -372,6 +407,7 @@ impl RuntimePolicy {
         ProjectionConfig::with_slack_q(relative).with_slack_abs(absolute)
     }
 
+    #[cfg(feature = "jpeg-restoration-core")]
     pub fn gain(&self, probe: &JpegInfo, content: Option<Content>) -> f32 {
         crate::api::estimate_gain_with_curves(
             probe,
@@ -454,9 +490,11 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "jpeg-restoration-core")]
     use crate::calibration as c;
 
-    #[cfg(feature = "chooser")]
+    #[cfg(feature = "smart-jpeg-restoration")]
     mod candidate {
         include!("decoded_router_candidate.rs");
     }
@@ -470,25 +508,23 @@ mod tests {
             out.extend(v.to_le_bytes());
         }
     }
-    #[cfg(feature = "chooser")]
+    #[cfg(feature = "smart-jpeg-restoration")]
     fn f64s(out: &mut Vec<u8>, values: &[f64]) {
         for v in values {
             out.extend(v.to_le_bytes());
         }
     }
     fn checksum(bytes: &mut [u8]) {
-        let mut hash = Sha256::new();
-        hash.update(&bytes[..32]);
-        hash.update(&bytes[64..]);
-        bytes[32..64].copy_from_slice(&hash.finalize());
+        let digest = xxh3_128_parts(&bytes[..32], &bytes[HEADER..]);
+        bytes[32..HEADER].copy_from_slice(&digest);
     }
     fn seal(metadata: &[u8], policy: &[u8], weights: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::from(*MAGIC);
-        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(FORMAT_VERSION.to_le_bytes());
         bytes.extend((metadata.len() as u32).to_le_bytes());
         bytes.extend((policy.len() as u64).to_le_bytes());
         bytes.extend((weights.len() as u64).to_le_bytes());
-        bytes.extend([0; 32]);
+        bytes.extend([0; 16]);
         bytes.extend(metadata);
         bytes.extend(policy);
         bytes.extend(weights);
@@ -515,50 +551,58 @@ mod tests {
                 0.35, 0.10, 0.06, 0.15, 0.35, 0.45, 0.45, 0.5, 1.5, 0.25, 6.0,
             ],
         );
-        let mut identity = Sha256::new();
-        identity.update(&meta);
-        identity.update(weights);
-        policy.extend_from_slice(&identity.finalize());
+        policy.extend_from_slice(&xxh3_128_parts(&meta, weights));
         if mode != 0 {
-            f32s(
-                &mut policy,
-                &[
-                    c::GRAPHIC_ZERO_AC_THRESHOLD,
-                    c::GATE_IJG_420,
-                    c::GATE_IJG_444,
-                    c::GATE_MOZJPEG_420,
-                    c::GATE_MOZJPEG_444,
-                    c::GATE_DISTANCE_420,
-                    c::GATE_DISTANCE_444,
-                ],
-            );
-            for curve in [
-                c::G420,
-                c::GRAPHIC420,
-                c::PHOTO420,
-                c::G444,
-                c::GRAPHIC444,
-                c::PHOTO444,
-                c::DIST420,
-                c::GRAPHIC_DIST420,
-                c::PHOTO_DIST420,
-                c::DIST444,
-                c::GRAPHIC_DIST444,
-                c::PHOTO_DIST444,
-                c::AQ_OFF_DELTA_420,
-                c::AQ_OFF_DELTA_444,
-            ] {
-                policy.extend((curve.len() as u16).to_le_bytes());
-                for &(x, y) in curve {
-                    f32s(&mut policy, &[x, y]);
+            #[cfg(feature = "jpeg-restoration-core")]
+            {
+                f32s(
+                    &mut policy,
+                    &[
+                        c::GRAPHIC_ZERO_AC_THRESHOLD,
+                        c::GATE_IJG_420,
+                        c::GATE_IJG_444,
+                        c::GATE_MOZJPEG_420,
+                        c::GATE_MOZJPEG_444,
+                        c::GATE_DISTANCE_420,
+                        c::GATE_DISTANCE_444,
+                    ],
+                );
+                for curve in [
+                    c::G420,
+                    c::GRAPHIC420,
+                    c::PHOTO420,
+                    c::G444,
+                    c::GRAPHIC444,
+                    c::PHOTO444,
+                    c::DIST420,
+                    c::GRAPHIC_DIST420,
+                    c::PHOTO_DIST420,
+                    c::DIST444,
+                    c::GRAPHIC_DIST444,
+                    c::PHOTO_DIST444,
+                    c::AQ_OFF_DELTA_420,
+                    c::AQ_OFF_DELTA_444,
+                ] {
+                    policy.extend((curve.len() as u16).to_le_bytes());
+                    for &(x, y) in curve {
+                        f32s(&mut policy, &[x, y]);
+                    }
+                }
+            }
+            #[cfg(not(feature = "jpeg-restoration-core"))]
+            {
+                f32s(&mut policy, &[0.5, 95.0, 90.0, 95.0, 90.0, 0.5, 1.0]);
+                for _ in 0..14 {
+                    policy.extend(2u16.to_le_bytes());
+                    f32s(&mut policy, &[0.0, 1.0, 100.0, 0.0]);
                 }
             }
         }
-        #[cfg(feature = "chooser")]
+        #[cfg(feature = "smart-jpeg-restoration")]
         if mode == 1 {
-            policy.extend_from_slice(&Sha256::digest(include_bytes!(
-                "decoded_router_features.rs"
-            )));
+            policy.extend_from_slice(
+                &zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes(),
+            );
             f64s(&mut policy, &candidate::MEAN);
             f64s(&mut policy, &candidate::SCALE);
             f64s(&mut policy, &candidate::GAIN);
@@ -590,13 +634,26 @@ mod tests {
             assert_eq!(bundle.name(), "dejpeg_rt24i_canon4");
             assert_eq!(bundle.budget(), Budget::Realtime);
             assert_eq!(bundle.model().scale, 1);
-            let _restorer = bundle.into_restorer().expect("x1 restorer");
+            #[cfg(feature = "jpeg-restoration-core")]
+            {
+                let _restorer = bundle.into_restorer().expect("x1 restorer");
+            }
         }
-        #[cfg(feature = "chooser")]
+        #[cfg(feature = "smart-jpeg-restoration")]
         {
             let bytes = canon4_bytes(1);
             let bundle = ModelBundle::from_bytes(&bytes).expect("mode-1 decoded router container");
             let _restorer = bundle.into_restorer().expect("x1 restorer");
+        }
+        #[cfg(not(feature = "smart-jpeg-restoration"))]
+        {
+            let bytes = canon4_bytes(1);
+            let err = ModelBundle::from_bytes(&bytes).err().unwrap();
+            assert!(
+                err.error().to_string().contains("smart-jpeg-restoration"),
+                "unexpected error: {}",
+                err.error()
+            );
         }
 
         let original = canon4_bytes(2);
@@ -610,5 +667,63 @@ mod tests {
         checksum(&mut bad_crc);
         let err = ModelBundle::from_bytes(&bad_crc).err().unwrap();
         assert!(err.error().to_string().contains("calibration belongs"));
+    }
+
+    #[test]
+    fn xxh3_128_matches_python_packer_vectors() {
+        let vectors: &[(usize, &str)] = &[
+            (0, "7f498d4624c30160d8984701d306aa99"),
+            (1, "bdfecddf2bfe19f34a99a4f582816df4"),
+            (2, "9db655a54ca72c6c125d4c2e434e3aaa"),
+            (3, "9bc815b765bb07a193da14a9542ad7d3"),
+            (4, "e7186c0615c1a8b7d7e6b31d25fd67c8"),
+            (5, "6b5ee7c311d9b79871b67fb856311918"),
+            (8, "3407cbebcc8bbc6002c049236cf7dcc1"),
+            (9, "79bfc05d92cf1cf165d2a9b16fcdd002"),
+            (15, "0e4f26d7f2a6fdfc0f5cbcd91e78a00d"),
+            (16, "2931db45a2f503988cb7547fd1526a08"),
+            (17, "9ec031148649f2c2edfe843343ae2147"),
+            (32, "b7b5be12a9766839b32a74eb9e4cdf10"),
+            (33, "2dae14bbd550dd8a5065e3854eee8fed"),
+            (64, "b2b720cf74ab32edd8ca80adab1e441a"),
+            (65, "659727e658be39293ccde73d94f29b2d"),
+            (96, "35223013538895d4c3ab12c35bfd14c4"),
+            (97, "81edd702a1c152f97925b55a3693afc7"),
+            (128, "0d15010c786c90376e3cc44ba5b35fd2"),
+            (129, "138a6065256cc23d31b8542a505f24ce"),
+            (160, "85998a21f8b0a09a87e0533afdeabde1"),
+            (192, "ec341f8e0c85e50a612bdd7bbbb48684"),
+            (239, "78795bcb27fa0d22da0eb8c103e5ce28"),
+            (240, "24b5562892f0a4e1afee311fb40394b3"),
+            (241, "83acac522e5793ed0a71dee196952206"),
+            (256, "6a5b804287e45653d2a2bc79d35e1458"),
+            (512, "07bfa66a5cfa6bed47da9de0112da69d"),
+            (1023, "97cc1a13b2c9e9903cb591125174767f"),
+            (1024, "25cdfaad3f76c5f0bc6b7d4c6b80e073"),
+            (1025, "16e4fbf33ee9b8d9e867535d95135af1"),
+            (2048, "ab9f12cf575faaa5460dc6b0b01ebb0b"),
+            (4097, "afcd03fcff555c60afd14b3aa760637f"),
+        ];
+        let hex = |bytes: [u8; 16]| {
+            let mut s = String::with_capacity(32);
+            for b in bytes {
+                use core::fmt::Write;
+                let _ = write!(&mut s, "{b:02x}");
+            }
+            s
+        };
+        for &(n, expected) in vectors {
+            let input: Vec<u8> = (0..n).map(|i| ((i * 131 + 17) & 0xFF) as u8).collect();
+            assert_eq!(
+                hex(zenhash::xxh3_128(&input).to_le_bytes()),
+                expected,
+                "XXH3-128 mismatch at len {n}"
+            );
+        }
+        let weights = include_bytes!("../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw");
+        assert_eq!(
+            hex(zenhash::xxh3_128(weights).to_le_bytes()),
+            "6843094c35d45810b20d42b4ee0c47ed"
+        );
     }
 }

@@ -265,7 +265,7 @@ mod tests {
             let inp = lcg(cin * cs, 9);
             let u = wino_weights(&raw, cin, cout);
             let mut got = vec![0.0f32; cout * cs];
-            crate::simd::conv3x3_wino_dispatch(
+            super::super::simd::conv3x3_wino_dispatch(
                 &inp, cin, &u, &raw, &bias, &mut got, cout, h, wd, cs, 0, 0,
             );
             let mut mx = 0.0f32;

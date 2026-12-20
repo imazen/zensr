@@ -9,7 +9,7 @@ bench:
     ./target/release/zensr-bench models/SPANF_x4_128x128.onnx 128 128 10
 
 verify:
-    cargo build --profile release-fast -p zensr-micro
+    cargo build --profile release-fast -p zensr --features upscale-core,internals,avx512 --bin zensr-verify
     ./target/release-fast/zensr-verify models
 
 size:
@@ -20,7 +20,7 @@ dump-adopted:
     python3 tools/dump_adopted.py
 
 adopted-verify:
-    cargo build --profile release-fast -p zensr-micro
+    cargo build --profile release-fast -p zensr --features upscale-core,avx512 --bin zensr-adopted-verify
     ./target/release-fast/zensr-adopted-verify models/adopted
 
 systems-eval:
@@ -104,7 +104,7 @@ coz-run profile +args:
     test ! -e "{{profile}}"
     test ! -e "{{profile}}.bin.sha256"
     sha256sum ./tools/coz-profile/target/release/zensr-coz-profile > "{{profile}}.bin.sha256"
-    {{env_var_or_default("COZ_BIN", "coz")}} run --source-scope '%/zensr-micro/src/%' --output "{{profile}}" --- ./tools/coz-profile/target/release/zensr-coz-profile {{args}}
+    {{env_var_or_default("COZ_BIN", "coz")}} run --source-scope '%/zensr/src/micro/%' --output "{{profile}}" --- ./tools/coz-profile/target/release/zensr-coz-profile {{args}}
 
 
 # Repeat the deterministic realtime probe and compare every output byte.
@@ -151,11 +151,13 @@ canon4-metadata root out:
 
 # Run inside the host's resource wrapper. Also exercises the committed model.
 canon4-test:
-    cargo test -p zensr-zenjpeg -p zensr-micro
+    cargo test -p zensr-zenjpeg
+    cargo test -p zensr --all-features
 
 canon4-lint:
     cargo fmt --all -- --check
-    cargo clippy -p zensr-zenjpeg -p zensr-micro --all-targets -- -D warnings
+    cargo clippy -p zensr-zenjpeg --all-targets -- -D warnings
+    cargo clippy -p zensr --all-features --all-targets -- -D warnings
 
 canon4-fit *args:
     python3 tools/fit_canon4.py {{args}}
@@ -766,7 +768,7 @@ container-doc-tests:
 
 # Requires access to the Git dependencies of these standalone research roots.
 container-dependent-locks target="x86_64-unknown-linux-gnu":
-    @for root in tools/qat/runtime tools/quality-int8/runtime tools/sr-bank tools/codec-integration tools/exactness/product; do cargo metadata --locked --format-version 1 --filter-platform {{target}} --manifest-path "$root/Cargo.toml" > /dev/null || exit; done
+    @for root in tools/coz-profile tools/qat/runtime tools/quality-int8/runtime tools/sr-bank tools/codec-integration tools/exactness/product; do cargo metadata --locked --format-version 1 --filter-platform {{target}} --manifest-path "$root/Cargo.toml" > /dev/null || exit; done
 
 quality-int8-regression-tests:
     cargo test --locked --manifest-path tools/quality-int8/runtime/Cargo.toml --bin scaling --bin superres

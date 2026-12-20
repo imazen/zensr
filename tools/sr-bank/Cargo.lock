@@ -1069,6 +1069,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zensr"
+version = "0.0.1"
+dependencies = [
+ "archmage",
+ "bytemuck",
+ "how-far 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "magetypes",
+ "whereat",
+ "zenhash 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenpixels 0.6.0",
+]
+
+[[package]]
 name = "zensr-candidate-bank"
 version = "0.0.0"
 dependencies = [
@@ -1092,18 +1105,8 @@ dependencies = [
  "zenpredict-bake",
  "zenresize",
  "zensim",
- "zensr-micro",
+ "zensr",
  "zensr-zenjpeg",
-]
-
-[[package]]
-name = "zensr-micro"
-version = "0.0.1"
-dependencies = [
- "archmage",
- "how-far 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "magetypes",
- "whereat",
 ]
 
 [[package]]
@@ -1111,11 +1114,11 @@ name = "zensr-zenjpeg"
 version = "0.1.0"
 dependencies = [
  "enough",
- "sha2",
  "zenanalyze",
  "zenanalyze-api",
+ "zenhash 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenjpeg",
- "zensr-micro",
+ "zensr",
 ]
 
 [[package]]

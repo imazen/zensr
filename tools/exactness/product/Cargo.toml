@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 zensr-zenjpeg = { path = "../../../crates/zensr-zenjpeg" }
-zensr-micro = { path = "../../../crates/zensr-micro" }
+zensr = { path = "../../../crates/zensr", features = ["jpeg-restoration-core", "avx512"] }
 # testable_dispatch lets ZENSR_EXACT_TIER force a tier process-wide.
 archmage = { version = "0.9.33", features = ["testable_dispatch"] }
 

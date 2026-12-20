@@ -3,7 +3,7 @@
 //! Exits nonzero when max|diff| > 1e-3 on either path.
 
 use std::time::Instant;
-use zensr_micro::{spanf_x4, spanf_x4_simd, SpanfWeights};
+use zensr::micro::{SpanfWeights, spanf_x4, spanf_x4_simd};
 
 fn read_f32(path: &std::path::Path) -> Vec<f32> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
@@ -92,16 +92,16 @@ fn main() {
     for (name, out) in [
         (
             "v4x",
-            zensr_micro::simd::spanf_x4_simd_force_v4x(&input, 64, 64, &w),
+            zensr::micro::simd::spanf_x4_simd_force_v4x(&input, 64, 64, &w),
         ),
         #[cfg(feature = "tier_v4")]
         (
             "v4",
-            zensr_micro::simd::spanf_x4_simd_force_v4(&input, 64, 64, &w),
+            zensr::micro::simd::spanf_x4_simd_force_v4(&input, 64, 64, &w),
         ),
         (
             "v3",
-            zensr_micro::simd::spanf_x4_simd_force_v3(&input, 64, 64, &w),
+            zensr::micro::simd::spanf_x4_simd_force_v3(&input, 64, 64, &w),
         ),
     ] {
         match out {
@@ -145,7 +145,7 @@ fn main() {
         -10.0 * mse.log10()
     };
     let f16b = std::fs::read(dir.join("spanf_weights_f16.raw")).expect("f16 weights");
-    let wf16buf = zensr_micro::decode_f16_weights(&f16b).expect("f16 decode");
+    let wf16buf = zensr::micro::decode_f16_weights(&f16b).expect("f16 decode");
     let wf16 = SpanfWeights::parse(&wf16buf).unwrap();
     let out_f16 = spanf_x4_simd(&input, 64, 64, &wf16);
     let (mx16, _) = diff_stats(&out_f16, &gold);
@@ -165,8 +165,8 @@ fn main() {
         let gg = read_f32(&dir.join(format!("spanf_gold_{gh}x{gw}.raw")));
         let a = spanf_x4(&gi, gh, gw, &w);
         let b = spanf_x4_simd(&gi, gh, gw, &w);
-        let model_g = zensr_micro::SpanfModel::new(wbuf.clone()).expect("model");
-        let t = zensr_micro::spanf_x4_tiled(&model_g, &gi, gh, gw, 2, 32);
+        let model_g = zensr::micro::SpanfModel::new(wbuf.clone()).expect("model");
+        let t = zensr::micro::spanf_x4_tiled(&model_g, &gi, gh, gw, 2, 32);
         let (ma, _) = diff_stats(&a, &gg);
         let (mb, _) = diff_stats(&b, &gg);
         let (mt, _) = diff_stats(&t, &gg);
@@ -179,8 +179,8 @@ fn main() {
 
     // Tiled path vs golden: tile=48 on a 64x64 input forces a 2x2 grid with
     // interior seams; must match whole-image within fp-association noise.
-    let model = zensr_micro::SpanfModel::new(wbuf.clone()).expect("model");
-    let tiled = zensr_micro::spanf_x4_tiled(&model, &input, 64, 64, 4, 48);
+    let model = zensr::micro::SpanfModel::new(wbuf.clone()).expect("model");
+    let tiled = zensr::micro::spanf_x4_tiled(&model, &input, 64, 64, 4, 48);
     let (mxt, _) = diff_stats(&tiled, &gold);
     println!("tiled (2x2 grid, 4 threads) vs golden: max_abs={mxt:.3e}");
     if mxt > 1e-3 {
@@ -189,7 +189,7 @@ fn main() {
     }
 
     let i8b = std::fs::read(dir.join("spanf_weights_int8pc.raw")).expect("int8 weights");
-    let wi8buf = zensr_micro::decode_int8pc_weights(&i8b).expect("int8 decode");
+    let wi8buf = zensr::micro::decode_int8pc_weights(&i8b).expect("int8 decode");
     let wi8 = SpanfWeights::parse(&wi8buf).unwrap();
     let out_i8 = spanf_x4_simd(&input, 64, 64, &wi8);
     println!(

@@ -114,13 +114,13 @@ fn main() {
 
         let lp = to_planar_f32(&decoded);
         let mut sr = model.upscale_tiled(&lp, decoded.h, decoded.w, threads, 0);
-        zensr_micro::guards::guarded_merge(
+        zensr::micro::guards::guarded_merge(
             &mut sr,
             &lp,
             decoded.h,
             decoded.w,
             1,
-            &zensr_micro::guards::GuardConfig::default(),
+            &zensr::micro::guards::GuardConfig::default(),
         );
         let restored = planar_to_rgb8(&sr, decoded.w, decoded.h);
         let rs = ssim2(&reference, &restored);

@@ -2356,13 +2356,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "zensr-micro"
+name = "zensr"
 version = "0.0.1"
 dependencies = [
  "archmage",
+ "bytemuck",
  "how-far",
  "magetypes",
  "whereat",
+ "zenhash",
+ "zenpixels 0.6.0",
 ]
 
 [[package]]
@@ -2384,7 +2387,7 @@ dependencies = [
  "zenjpeg",
  "zenpng",
  "zenresize",
- "zensr-micro",
+ "zensr",
  "zensr-zenjpeg",
 ]
 
@@ -2393,11 +2396,11 @@ name = "zensr-zenjpeg"
 version = "0.1.0"
 dependencies = [
  "enough",
- "sha2",
  "zenanalyze",
  "zenanalyze-api",
+ "zenhash",
  "zenjpeg",
- "zensr-micro",
+ "zensr",
 ]
 
 [[package]]

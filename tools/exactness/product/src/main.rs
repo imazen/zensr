@@ -63,11 +63,11 @@ fn main() {
         a.len() >= 6,
         "usage: <weights_f16.raw> <nf> <nc> <threads,..> <out-dir> <jpeg>..."
     );
-    let raw = zensr_micro::decode_all_f16(&std::fs::read(&a[0]).expect("read weights"));
+    let raw = zensr::micro::decode_all_f16(&std::fs::read(&a[0]).expect("read weights"));
     let nf: usize = a[1].parse().expect("nf");
     let nc: usize = a[2].parse().expect("nc");
     let model =
-        zensr_micro::adopted::AdoptedModel::load_compact(&raw, nf, nc, 1).expect("load model");
+        zensr::micro::adopted::AdoptedModel::load_compact(&raw, nf, nc, 1).expect("load model");
     let threads: Vec<usize> = a[3]
         .split(',')
         .map(|t| t.parse().expect("threads"))

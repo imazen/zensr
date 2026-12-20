@@ -29,17 +29,17 @@ mod record;
 #[cfg(feature = "chooser")]
 mod router_coefficients;
 
-use zensr_micro::consist::{
+use zensr::micro::consist::{
     project_chroma_420, project_plane, rgb_to_ycbcr_planes, ycbcr_to_rgb_planes, CoeffOrder,
     CoeffView,
 };
-use zensr_micro::guards::guarded_merge;
+use zensr::micro::guards::guarded_merge;
 
 // Narrow, deliberate re-exports — the full micro modules are NOT part of
 // this crate's contract.
-pub use zensr_micro::adopted::{AdoptedModel, ModelSpace};
-pub use zensr_micro::consist::{ProjectionConfig, ProjectionReport};
-pub use zensr_micro::guards::{GuardConfig, GuardReport};
+pub use zensr::micro::adopted::{AdoptedModel, ModelSpace};
+pub use zensr::micro::consist::{ProjectionConfig, ProjectionReport};
+pub use zensr::micro::guards::{GuardConfig, GuardReport};
 
 /// Measured deployment rule for zenjpeg's deblocker under the model.
 /// Inputs are exact at the qualities where it matters (probe q5/8/12 verified
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn prepared_decode_preserves_pixels_and_reports_for_auto_off_and_skip() {
         use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, OptimizationPreset};
-        let weights = zensr_micro::decode_all_f16(include_bytes!(
+        let weights = zensr::micro::decode_all_f16(include_bytes!(
             "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
         ));
         let model = AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();

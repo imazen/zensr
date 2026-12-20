@@ -419,12 +419,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "const-oid"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
-
-[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -717,7 +711,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
- "const-oid",
  "crypto-common",
 ]
 
@@ -3978,14 +3971,16 @@ dependencies = [
 name = "zensr"
 version = "0.0.1"
 dependencies = [
+ "archmage",
+ "bytemuck",
  "how-far",
- "sha2",
+ "magetypes",
  "whereat",
  "zenanalyze",
  "zenanalyze-api",
  "zenbench",
+ "zenhash",
  "zenpixels",
- "zensr-micro",
 ]
 
 [[package]]
@@ -4008,7 +4003,7 @@ dependencies = [
  "zenpng",
  "zenresize",
  "zensim",
- "zensr-micro",
+ "zensr",
  "zensr-zenjpeg",
 ]
 
@@ -4020,23 +4015,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "zensr-micro"
-version = "0.0.1"
-dependencies = [
- "archmage",
- "bytemuck",
- "how-far",
- "magetypes",
- "whereat",
- "zenbench",
- "zenpixels",
-]
-
-[[package]]
 name = "zensr-micro-abi"
 version = "0.0.1"
 dependencies = [
- "zensr-micro",
+ "zensr",
 ]
 
 [[package]]
@@ -4046,11 +4028,11 @@ dependencies = [
  "bytemuck",
  "enough",
  "rgb",
- "sha2",
  "zenanalyze",
  "zenanalyze-api",
+ "zenhash",
  "zenjpeg",
- "zensr-micro",
+ "zensr",
 ]
 
 [[package]]

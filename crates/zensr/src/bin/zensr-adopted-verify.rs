@@ -1,7 +1,7 @@
 //! Golden verification for adopted models (dirs under models/adopted/).
 //! Checks whole-image forward AND the tiled path (seams) vs torch goldens.
 
-use zensr_micro::adopted::AdoptedModel;
+use zensr::micro::adopted::AdoptedModel;
 
 fn read_f32(path: &std::path::Path) -> Vec<f32> {
     let b = std::fs::read(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
@@ -49,7 +49,7 @@ fn main() {
         // until their own pipelines re-dump.
         let f16p = d.join("weights_f16.raw");
         let raw = if f16p.exists() && meta.contains("\"f16_goldens\"") {
-            zensr_micro::decode_all_f16(&std::fs::read(&f16p).unwrap())
+            zensr::decode_all_f16(&std::fs::read(&f16p).unwrap())
         } else {
             read_f32(&d.join("weights.raw"))
         };
@@ -93,7 +93,7 @@ fn main() {
         }
         // f16 ship-file check (loose tolerance; f16 measured transparent)
         if let Ok(fb) = std::fs::read(d.join("weights_f16.raw")) {
-            let raw16 = zensr_micro::decode_all_f16(&fb);
+            let raw16 = zensr::decode_all_f16(&fb);
             let m16 = match arch.as_str() {
                 "compact" => AdoptedModel::load_compact(&raw16, nf, nc, scale),
                 _ => AdoptedModel::load_span48(&raw16, scale),
