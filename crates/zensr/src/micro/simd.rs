@@ -13,11 +13,11 @@ use archmage::prelude::*;
 // separate multiply/add otherwise. Native tiers retain portable one-rounding.
 macro_rules! cnn_madd {
     ($a:expr,$b:expr,$c:expr $(,)?) => {{
-        #[cfg(all(target_arch = "wasm32", not(feature = "strict-fma")))]
+        #[cfg(all(target_arch = "wasm32", not(feature = "precise-portable")))]
         {
             $a.mul_add_relaxed($b, $c)
         }
-        #[cfg(any(not(target_arch = "wasm32"), feature = "strict-fma"))]
+        #[cfg(any(not(target_arch = "wasm32"), feature = "precise-portable"))]
         {
             $a.mul_add_portable($b, $c)
         }
@@ -44,7 +44,7 @@ macro_rules! define_kernels {
             /// `exp_midp` already uses, so those tiers give the same bits;
             /// on the scalar backend, whose `mul_add` rounds twice,
             /// it is what makes them agree with the FMA tiers. WASM defaults to engine
-            /// arithmetic; `strict-fma` retains this reference math. The clamps use
+            /// arithmetic; `precise-portable` retains this reference math. The clamps use
             /// `max_fast`/`min_fast` (x86 `maxps`/`minps` semantics), so a NaN input
             /// yields the second operand (`lo`) on every backend.
             #[cfg(feature = "upscale-core")]

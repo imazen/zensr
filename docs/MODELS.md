@@ -11,6 +11,7 @@ is calibrated for canon4; another model needs its own routing evaluation.
 | Model | Purpose | Status |
 |---|---|---|
 | `dejpeg_rt24i_canon4` | Compact ×1 generalist, 43,203 parameters | Current default; committed f16 weights and goldens |
+| `dscf26_x4` | Span (`fc = 26`, 6 SPAB blocks) ×4 RGB SR, 130,828 parameters | Embedded under opt-in `upscale-x4` (`Upscaler::x4()`, 261,656 bytes f16, SHA-256 `40451edb…`); converted from `Yaozzz666/DSCF-SR` `team23_DSCF.pth` (SHA-256 `239e76bc…`, MIT License, Copyright (c) 2025 BinRen; Chai et al., CVPRW 2025, `arXiv:2504.11271`; see [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)) |
 | `dejpeg_rt24g` | Previous realtime ×1 model | Committed weights retained for comparisons |
 | `dejpeg_rt24h_canon` | imazen-26-source retrain using turbo and zenjpeg | Superseded by canon4; local research artifact, not committed |
 | `dejpeg_rt24z_zen` | zenjpeg specialist | Not adopted; small median advantages did not justify its mean losses and tails; local artifact |

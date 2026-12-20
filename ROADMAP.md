@@ -7,7 +7,7 @@ This roadmap tracks concrete next milestones for `zensr` and records closed expe
 ## Current State (`zensr 0.1.0` prerelease)
 
 - **Single codec-independent runtime (`crates/zensr`):** Subsumes `zensr-micro`, `#![forbid(unsafe_code)]`, `std`, MSRV 1.89 (`smart-jpeg-restoration`: 1.93), bit-identical across threads, tiles, and SIMD tiers (x86-64 AVX2/AVX-512, ARM64 NEON, WASM SIMD128, scalar).
-- **Lightweight default & strictly additive features:** `default = []` depends only on `zenpixels 0.6`, `how-far`, and `whereat`. `jpeg-restoration-core`, `fast-jpeg-restoration` (86,406-byte f16 `canon4` weights), `smart-jpeg-restoration` (34-input decoded-pixel router + two-way `zenanalyze-api` offer reuse), `model-loader` (`.zensr` v2 containers with XXH3-128 via `zenhash`), and `upscale-core` (`Upscaler` over `Compact` ×2/×4, `Span48`, and `SPANF`) are all opt-in and additive.
+- **Lightweight default & strictly additive features:** `default = []` depends only on `zenpixels 0.6`, `how-far`, and `whereat`. `jpeg-restoration-core`, `fast-jpeg-restoration` (86,406-byte f16 `canon4` weights), `smart-jpeg-restoration` (34-input decoded-pixel router + two-way `zenanalyze-api` offer reuse), `model-loader` (`.zensr` v2 containers with XXH3-128 via `zenhash`), `upscale-core` (`Upscaler` over `Compact` ×2/×4, `Span` `fc=4..=64` ×2/×4, and `SPANF` ×4, plus `Upscaler::upscale_jpeg` when combined with `jpeg-restoration-core`), and `upscale-x4` (embedded 261,656-byte f16 `DSCF26` ×4 RGB weights + `Upscaler::x4()`) are all opt-in and additive.
 - **Safety and resource bounds:** Checked constructors throughout `source`, explicit `Limits` (pixels, memory bytes, threads), `ResourceEstimate`, fallible `try_reserve` workspace allocation, and cooperative `how-far` cancellation.
 
 ## Milestone 1: `0.1.x` Release & `zenjpeg` Integration
@@ -40,17 +40,16 @@ This roadmap tracks concrete next milestones for `zensr` and records closed expe
 | Model | License & size | Clean / q65–100 / cascade ΔSSIM2 | CPU 128→512 (4T) | Role |
 |:--|:--|:--|--:|:--|
 | `SPANF` ×4 (native Rust) | Open, compact | +2.88 direct / **+4.44** `canon4→SPANF` | 55.8 ms (84.4 ms @ 256→1024) | Fastest native ×4 and best measured JPEG-cascade upscaler |
-| `Span48` ×2/×4 (native Rust) | CC BY 4.0 (`NomosUni`) | +2.60 q25–60 / +0.53 q65–100 (×4 raw) | 85.2 ms | Retained for ×2 (`nomosuni_span_2x`) and `.zensr` arch 2 |
-| `DSCF26` ×4 (next native target) | **MIT**, 535 KB | **+12.15** clean (0% harm) / **+6.12** q65–100 / +4.01 `canon4→DSCF` | 15.9 ms PyTorch / 40.3 ms tract | Top next native Rust kernel for clean & high-quality ×4 SR |
+| `Span` (`fc = 48`) ×2/×4 (native Rust) | CC BY 4.0 (`NomosUni`) | +2.60 q25–60 / +0.53 q65–100 (×4 raw) | 85.2 ms | Retained for ×2 (`nomosuni_span_2x`) and `.zensr` arch 2 |
+| **`DSCF26` ×4 (native Rust, `upscale-x4`)** | **MIT**, 256 KiB f16 | **+12.15** clean (0% harm) / **+6.12** q65–100 / +4.01 `canon4→DSCF` | **37.5 ms** (102.6 ms @ 256→1024) | **Shipped** in `zensr 0.1` (`Upscaler::x4()`, `Upscaler::upscale_jpeg()`, `.zensr` arch 2 `nf=26`); faster than `tract` DSCF (40.3 ms) and native `SPANF` (55.8 ms) |
 | `S3Diff` / `ResShift` ×4 | SD-Turbo / Noncommercial | −35.0 / −6.5 clean | 14,031–16,607 ms | Research oracles only; rejected for CPU shipping |
 
 ### Plan
 
-1. **Implement native safe-Rust `DSCF26` ×4 kernels** (`archmage`/`magetypes`) with bit-exact tile/thread/tier parity, cooperative `how-far` cancellation, and a `.zensr` v2 architecture ID so `Upscaler::from_bundle` runs DSCF26 directly without ONNX/PyTorch.
-2. **Add `.zensr` container support for `SPANF`** (currently loaded via `__internals`) so `SPANF`, `Span48`, and `DSCF26` share one uniform `ModelBundle::into_upscaler()` path.
-3. **Evaluate curated opt-in model features** (`upscale-*`) and GitHub release `.zensr` bundles for ×2 and ×4, including repair-first `canon4 → SR` composition for JPEG inputs.
-4. **Human visual validation:** Complement SSIMULACRA2 and Butteraugli with blind pairwise preference studies before promoting new SR or quality-tier defaults.
-5. **Re-check literature candidates** (`FreeTransformSR`, `PixelIR`) only if permissive checkpoints become publicly available.
+1. **Add `.zensr` container support for `SPANF`** (currently loaded via `__internals`) so `SPANF` and `Span`/`Compact` models share one uniform `ModelBundle::into_upscaler()` path.
+2. **Evaluate curated opt-in ×2 and repair-first cascade features** (`upscale-*` and GitHub release `.zensr` bundles, including `canon4 → DSCF26` / `canon4 → SPANF` composition for JPEG inputs).
+3. **Human visual validation:** Complement SSIMULACRA2 and Butteraugli with blind pairwise preference studies before promoting new SR or quality-tier defaults.
+4. **Re-check literature candidates** (`FreeTransformSR`, `PixelIR`) only if permissive checkpoints become publicly available.
 
 ## Closed Dead Ends (Do Not Re-derive)
 

@@ -24,12 +24,23 @@ unpublished normal dependencies).
   (86,406-byte f16 `canon4` weights + `Restorer::fast_jpeg()`),
   `smart-jpeg-restoration` (`Routing::Smart` + `Request::smart_routing()` +
   two-way `zenanalyze-api` offer reuse), `model-loader` (`.zensr` v2 containers
-  verified with XXH3-128 via `zenhash`), and `upscale-core`.
-- **Unified checked super-resolution API (`upscale-core`):** Added `Upscaler`,
-  `UpscaleRequest`, and `UpscaleWorkspace` supporting `Compact` ×2/×4,
-  `Span48`, and `SPANF` over `zenpixels::PixelView` / `PixelViewMut` /
+  verified with XXH3-128 via `zenhash`), `upscale-core`, and `upscale-x4`
+  (261,656-byte f16 `DSCF26` ×4 RGB weights + `Upscaler::x4()`).
+- **Unified checked super-resolution & JPEG repair cascade (`upscale-core`,
+  `upscale-x4`):** Added `Upscaler`, `UpscaleRequest`, and `UpscaleWorkspace`
+  supporting `Compact` ×2/×4, generalized `Span` (`fc` in `4..=64`, ×2/×4 —
+  covering both 48-channel `NomosUni` and embedded 26-channel `DSCF26` ×4 via
+  `Upscaler::x4()`), and `SPANF` over `zenpixels::PixelView` / `PixelViewMut` /
   `PixelBuf` (`RGB8` and `RGBF32`) with cooperative cancellation and resource
-  limits.
+  limits. When combined with `jpeg-restoration-core`, `Upscaler::upscale_jpeg`
+  (`JpegUpscaleRequest`, `JpegUpscaleOutcome`, `JpegUpscaleWorkspace`,
+  `Upscaler::estimate_jpeg`) passes float-space `canon4` + DCT-projected frames
+  directly into ×4 SR for JPEGs below the calibrated near-pristine gates while
+  bypassing near-pristine JPEGs bit-identically into direct SR. `.zensr` v2
+  `arch = 2` accepts any `Span` channel width `4..=64` (six SPAB blocks, ×2/×4).
+  Packaged verbatim MIT license (`weights/LICENSE-DSCF26-MIT`) and BibTeX
+  citation (`THIRD_PARTY_LICENSES.md`) for `DSCF26` (`Yaozzz666/DSCF-SR`,
+  Chai et al., CVPRW 2025).
 - **Two-way `zenanalyze-api` offer reuse (`smart-jpeg-restoration`):** Added
   `smart_routing_request()`, `smart_routing_windows()`, `AnalysisWindow`,
   `AnalysisOfferRef`, `WindowOffer`, `WindowOfferRef`,
@@ -60,6 +71,10 @@ unpublished normal dependencies).
   `Restorer::default_budget()` when no explicit budget is set, and switched
   `.zensr` v2 mode-1 schema hashing from raw Rust source bytes to the canonical
   newline-delimited qualified feature-name list.
+- **Renamed `strict-fma` → `precise-portable` and `ModelKind::Span48` → `ModelKind::Span`:**
+  Broadened the portable-math feature flag name to cover future deterministic
+  cross-platform math paths beyond FMA, and unified `Span` model loading across
+  channel widths `4..=64`.
 - **Internalized non-production features & marked internal crates `publish = false`:**
   Prefixed non-production features with `__` (`__internals`, `__tier_v4`) so
   they stay hidden on docs.rs and crates.io, gated `micro` and legacy `chooser`
@@ -76,8 +91,8 @@ unpublished normal dependencies).
   (CMYK) inputs with `SkipReason::UnsupportedColorModel`, added graceful
   plain-only decode fallback, and removed remaining panic paths in tiled
   inference and unaligned `RGBF32` pixel views.
-- **Cooperative cancellation inside `Span48`:** Added per-convolution `Pulse`
-  checks in `Span48` forward passes alongside `Compact` and `SPANF`.
+- **Cooperative cancellation inside `Span`:** Added per-convolution `Pulse`
+  checks in `Span` forward passes alongside `Compact` and `SPANF`.
 
 ### Removed
 

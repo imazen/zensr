@@ -61,7 +61,7 @@ pub fn upscale::Upscaler::kind(&self) -> ModelKind
 pub use ModelKind
 pub use ModelSpace
 pub ModelKind::Compact
-pub ModelKind::Span48
+pub ModelKind::Span
 pub ModelKind::Spanf
 pub ModelSpace::Rgb
 pub ModelSpace::Ycbcr

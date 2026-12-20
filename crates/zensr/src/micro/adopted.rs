@@ -37,9 +37,9 @@ pub enum ModelSpace {
 pub enum ModelKind {
     /// SRVGGNetCompact (`conv3x3 + PReLU` stack with skip residual).
     Compact,
-    /// Official SPAN-48 gated attention upscaler (`upscale-core`).
+    /// SPAN gated-attention upscaler (`upscale-core`; e.g. SPAN-48 and DSCF-26).
     #[cfg(feature = "upscale-core")]
-    Span48,
+    Span,
     /// SPANF ×4 gated attention upscaler (`upscale-core`).
     #[cfg(feature = "upscale-core")]
     Spanf,
@@ -52,7 +52,7 @@ pub enum Arch {
     Compact { nf: usize, nc: usize },
     /// conv_1 + 6 gated SPAB blocks + conv_2 + 4-way cat + conv1x1 + upsampler
     #[cfg(feature = "upscale-core")]
-    Span48,
+    Span { fc: usize },
 }
 
 pub struct AdoptedModel {
@@ -99,7 +99,7 @@ impl AdoptedModel {
         match self.arch {
             Arch::Compact { .. } => ModelKind::Compact,
             #[cfg(feature = "upscale-core")]
-            Arch::Span48 => ModelKind::Span48,
+            Arch::Span { .. } => ModelKind::Span,
         }
     }
 
@@ -134,7 +134,7 @@ impl AdoptedModel {
         match self.arch {
             Arch::Compact { nc, .. } => nc + 2,
             #[cfg(feature = "upscale-core")]
-            Arch::Span48 => 21,
+            Arch::Span { .. } => 21,
         }
     }
 
@@ -153,11 +153,11 @@ impl AdoptedModel {
                 pin.checked_add(cur)?.checked_add(cur)?.checked_add(pre)?
             }
             #[cfg(feature = "upscale-core")]
-            Arch::Span48 => {
-                let fc = SPAN_FC;
-                let pin = fc.checked_mul(pcs)?;
+            Arch::Span { fc } => {
+                let fcp = fc.next_multiple_of(4);
+                let pin = fcp.checked_mul(pcs)?;
                 let inp3 = 3usize.checked_mul(plane)?;
-                let fc_plane = fc.checked_mul(plane)?;
+                let fc_plane = fcp.checked_mul(plane)?;
                 let pre = (3 * s2).checked_mul(plane)?;
                 pin.checked_add(inp3)?
                     .checked_add(fc_plane.checked_mul(7)?)?
@@ -252,14 +252,21 @@ impl AdoptedModel {
         })
     }
 
+    /// Load a 6-SPAB SPAN-family upscaler (`fc` in `4..=64`, `scale` `2` or `4`).
+    ///
+    /// Covers both official SPAN-48 (`fc = 48`) and DSCF-26 (`fc = 26`). When
+    /// `fc` is not a multiple of 4 (such as `26`), channels are zero-padded to
+    /// `fc.next_multiple_of(4)`; zero-padded channels stay identically `0.0`
+    /// through every `conv3x3`, `SiLU`, `SPAB` gate, `conv1x1`, and upsampler
+    /// without altering any real output channel.
     #[cfg(feature = "upscale-core")]
-    pub fn load_span48(raw: &[f32], scale: usize) -> Result<Self, String> {
-        if !matches!(scale, 2 | 4) {
-            return Err(format!(
-                "span48: scale {scale} cannot run (expected 2 or 4)"
-            ));
+    pub fn load_span(raw: &[f32], fc: usize, scale: usize) -> Result<Self, String> {
+        if !(4..=64).contains(&fc) {
+            return Err(format!("span: fc {fc} cannot run (expected 4..=64)"));
         }
-        let fc = SPAN_FC;
+        if !matches!(scale, 2 | 4) {
+            return Err(format!("span: scale {scale} cannot run (expected 2 or 4)"));
+        }
         let s2 = scale * scale;
         let expect = (3 * fc * 9 + fc)
             + 18 * (fc * fc * 9 + fc)
@@ -267,38 +274,83 @@ impl AdoptedModel {
             + (4 * fc * fc + fc)
             + (fc * 3 * s2 * 9 + 3 * s2);
         if raw.len() != expect {
-            return Err(format!(
-                "span48: expected {expect} floats, got {}",
-                raw.len()
-            ));
+            return Err(format!("span: expected {expect} floats, got {}", raw.len()));
         }
         if raw.iter().any(|v| !v.is_finite()) {
-            return Err("span48: non-finite weight value".into());
+            return Err("span: non-finite weight value".into());
         }
+        let fcp = fc.next_multiple_of(4);
+        let pad_bias = |b: &[f32]| -> Vec<f32> {
+            let mut v = vec![0.0f32; fcp];
+            v[..fc].copy_from_slice(b);
+            v
+        };
+        let pack_c3 = |w: &[f32], cin: usize, cout: usize, cin_p: usize, cout_p: usize| {
+            if cin == cin_p && cout == cout_p {
+                pack_conv3x3(w, cin, cout)
+            } else {
+                let mut wp = vec![0.0f32; cout_p * cin_p * 9];
+                for oc in 0..cout {
+                    wp[oc * cin_p * 9..oc * cin_p * 9 + cin * 9]
+                        .copy_from_slice(&w[oc * cin * 9..(oc + 1) * cin * 9]);
+                }
+                pack_conv3x3(&wp, cin_p, cout_p)
+            }
+        };
         let mut buf = raw;
-        let mut packed = Vec::new();
-        let mut biases = Vec::new();
-        packed.push(pack_conv3x3(take(&mut buf, 3 * fc * 9), 3, fc));
-        biases.push(take(&mut buf, fc).to_vec());
+        let mut packed = Vec::with_capacity(22);
+        let mut biases = Vec::with_capacity(22);
+        // conv_1: 3 -> fc
+        packed.push(pack_c3(take(&mut buf, 3 * fc * 9), 3, fc, 3, fcp));
+        biases.push(pad_bias(take(&mut buf, fc)));
+        // 6 SPAB blocks × 3 conv3x3: fc -> fc
         for _ in 0..18 {
-            packed.push(pack_conv3x3(take(&mut buf, fc * fc * 9), fc, fc));
-            biases.push(take(&mut buf, fc).to_vec());
+            packed.push(pack_c3(take(&mut buf, fc * fc * 9), fc, fc, fcp, fcp));
+            biases.push(pad_bias(take(&mut buf, fc)));
         }
-        packed.push(pack_conv3x3(take(&mut buf, fc * fc * 9), fc, fc)); // conv_2
-        biases.push(take(&mut buf, fc).to_vec());
-        packed.push(pack_conv1x1(take(&mut buf, 4 * fc * fc), 4 * fc, fc)); // conv_cat
-        biases.push(take(&mut buf, fc).to_vec());
-        packed.push(pack_conv3x3(take(&mut buf, fc * 3 * s2 * 9), fc, 3 * s2)); // upsampler
-        biases.push(take(&mut buf, 3 * s2).to_vec());
+        // conv_2: fc -> fc
+        packed.push(pack_c3(take(&mut buf, fc * fc * 9), fc, fc, fcp, fcp));
+        biases.push(pad_bias(take(&mut buf, fc)));
+        // conv_cat: 4*fc -> fc (each of 4 concatenated inputs padded fc -> fcp)
+        let wcat = take(&mut buf, 4 * fc * fc);
+        if fc == fcp {
+            packed.push(pack_conv1x1(wcat, 4 * fc, fc));
+        } else {
+            let mut wp = vec![0.0f32; fcp * (4 * fcp)];
+            for oc in 0..fc {
+                for grp in 0..4 {
+                    let src_off = oc * (4 * fc) + grp * fc;
+                    let dst_off = oc * (4 * fcp) + grp * fcp;
+                    wp[dst_off..dst_off + fc].copy_from_slice(&wcat[src_off..src_off + fc]);
+                }
+            }
+            packed.push(pack_conv1x1(&wp, 4 * fcp, fcp));
+        }
+        biases.push(pad_bias(take(&mut buf, fc)));
+        // upsampler: fc -> 3*s^2 (cout already multiple of 4 for scale 2 and 4)
+        let cout_up = 3 * s2;
+        packed.push(pack_c3(
+            take(&mut buf, fc * cout_up * 9),
+            fc,
+            cout_up,
+            fcp,
+            cout_up,
+        ));
+        biases.push(take(&mut buf, cout_up).to_vec());
         debug_assert!(buf.is_empty());
         Ok(AdoptedModel {
-            arch: Arch::Span48,
+            arch: Arch::Span { fc },
             scale,
             space: ModelSpace::Rgb,
             packed,
             biases,
             slopes: Vec::new(),
         })
+    }
+
+    #[cfg(feature = "upscale-core")]
+    pub fn load_span48(raw: &[f32], scale: usize) -> Result<Self, String> {
+        Self::load_span(raw, SPAN_FC, scale)
     }
 }
 
@@ -368,8 +420,8 @@ impl TileScratch {
                 )?;
             }
             #[cfg(feature = "upscale-core")]
-            Arch::Span48 => {
-                let fc = SPAN_FC;
+            Arch::Span { fc } => {
+                let fc = fc.next_multiple_of(4);
                 let fc_plane = fc
                     .checked_mul(plane)
                     .ok_or_else(|| at!(RestoreError::InvalidInput("feature buffer overflow")))?;
@@ -649,8 +701,8 @@ impl AdoptedModel {
                 }
             }
             #[cfg(feature = "upscale-core")]
-            Arch::Span48 => {
-                let fc = SPAN_FC;
+            Arch::Span { fc } => {
+                let fc = fc.next_multiple_of(4);
                 let s2 = s * s;
                 const SPAN_MEAN: [f32; 3] = [0.4488, 0.4371, 0.4040];
                 const SPAN_IMG_RANGE: f32 = 255.0;

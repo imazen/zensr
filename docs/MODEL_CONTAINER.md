@@ -63,8 +63,9 @@ cargo run --release --locked -p zensr-zenjpeg --example repair -- \
 not a quality guarantee. Manual files retain their stored generic guard,
 deblock and projection settings. ×2/×4 models are loaded for separate SR, not
 JPEG repair. Supported architectures are Compact (channels divisible by four,
-4–64 channels) and Span48 (48 channels, six blocks, ×2/×4 only), with f16/f32
-little-endian weight storage.
+4–64 channels) and Span (4–64 channels, six blocks, ×2/×4 only — covering both
+48-channel `NomosUni` SPAN and 26-channel `DSCF26`), with f16/f32 little-endian
+weight storage.
 
 [Verified preview files and runtime checks](../benchmarks/model_container_2026-11-08.md)
 record exact sizes and upload digests.
@@ -93,7 +94,7 @@ The 48-byte header is:
 
 The body is metadata, policy, then unchanged weight bytes. A string is a u16
 byte length followed by UTF-8, without NUL. Metadata contains name, u8
-architecture (1 Compact, 2 Span48), u8 color space (0 RGB, 1 YCbCr), u8 scale,
+architecture (1 Compact, 2 Span), u8 color space (0 RGB, 1 YCbCr), u8 scale,
 u16 channels, u16 blocks, u8 budget (0 realtime, 1 quality) and u8 weight
 encoding (1 f16, 2 f32).
 

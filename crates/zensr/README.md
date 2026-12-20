@@ -13,10 +13,10 @@ Codec-independent JPEG artifact restoration and CPU super-resolution in pure Rus
 `#![forbid(unsafe_code)]` · `std` · MSRV 1.89 (`smart-jpeg-restoration`: 1.93) · x86-64 (AVX2 / AVX-512), ARM64 (NEON), WebAssembly (SIMD128), scalar fallback · bit-identical across threads, tiles, and SIMD tiers.
 
 - **Lightweight by default:** `default = []` compiles with only `zenpixels`, `how-far`, and `whereat` — zero SIMD crates, zero codec dependencies, zero proc macros.
-- **Strictly additive features:** Every feature exposes new types, constructors, or variants without silently changing existing behavior (only `avx512` and `strict-fma` affect SIMD codegen).
+- **Strictly additive features:** Every feature exposes new types, constructors, or variants without silently changing existing behavior (only `avx512` and `precise-portable` affect SIMD/math codegen).
 - **Embedded 86 KiB realtime JPEG model (`fast-jpeg-restoration`):** Tiled ×1 CNN followed by JPEG DCT quantization-consistency projection and residual/texture guards.
 - **Learned smart routing & offer reuse (`smart-jpeg-restoration`):** Optional 34-input decoded-pixel + DCT router with two-way `zenanalyze-api` feature reuse across pipeline stages.
-- **Checked ×2/×4 super-resolution (`upscale-core`) & `.zensr` v2 containers (`model-loader`):** Fallible `zenpixels` `Upscaler`, cooperative `how-far` cancellation, and explicit memory/pixel/thread `Limits`.
+- **Checked ×2/×4 super-resolution (`upscale-core`, `upscale-x4`) & `.zensr` v2 containers (`model-loader`):** Fallible `zenpixels` `Upscaler` (with optional embedded 256 KiB f16 ×4 weights via `Upscaler::x4()`, plus combined JPEG repair-first `Upscaler::upscale_jpeg()` when paired with `fast-jpeg-restoration`), cooperative `how-far` cancellation, and explicit memory/pixel/thread `Limits`.
 
 ## Quick start
 
@@ -55,15 +55,25 @@ let outcome = restorer
 let computed_offers = outcome.analysis_offers();
 ```
 
-With `model-loader` and `upscale-core`, load a verified `.zensr` v2 super-resolution container and upscale a `zenpixels::PixelView` (`RGB8` or `RGBF32`):
+With `upscale-x4`, run embedded ×4 RGB super-resolution directly on a `zenpixels::PixelView` (`RGB8` or `RGBF32`) — or combine `fast-jpeg-restoration` + `upscale-x4` via `upscale_jpeg` so JPEG artifacts below the near-pristine gate are repaired in float space before ×4 upscaling:
 
 ```rust,ignore
-use zensr::{Limits, ModelBundle};
+use zensr::{Limits, Parallelism, Restorer, Upscaler};
 
-let upscaler = ModelBundle::from_file("model_4x.zensr")?.into_upscaler()?;
+// Clean / non-JPEG pixels (`upscale-x4`):
+let upscaler = Upscaler::x4();
 let hr_buf = upscaler
     .upscale(&lr_pixel_view)
+    .parallelism(Parallelism::Auto)
     .limits(Limits::default().with_max_bytes(256 * 1024 * 1024))
+    .run()?;
+
+// Compressed JPEG inputs (`fast-jpeg-restoration` + `upscale-x4`):
+let restorer = Restorer::fast_jpeg();
+let hr_jpeg = upscaler
+    .upscale_jpeg(&restorer, &mut jpeg_source)
+    .parallelism(Parallelism::Auto)
+    .limits(Limits::default().with_max_pixels(16_000_000))
     .run()?;
 ```
 
@@ -78,15 +88,16 @@ All features are **default-off** and **strictly additive**:
 | `fast-jpeg-restoration` | Embeds the 86,406-byte f16 realtime ×1 JPEG model and `Restorer::fast_jpeg()` | *(none beyond `jpeg-restoration-core`)* |
 | `smart-jpeg-restoration` | `Routing::Smart`, `Request::smart_routing()`, `Options::smart_routing()`, two-way `zenanalyze-api` offer reuse (`smart_routing_request`, `smart_routing_windows`, `WindowOffer`) | `zenanalyze`, `zenanalyze-api` |
 | `model-loader` | `ModelBundle` for `.zensr` v2 containers verified with XXH3-128 | `archmage`, `magetypes`, `zenhash` |
-| `upscale-core` | `Upscaler`, `UpscaleRequest`, `UpscaleWorkspace` for ×2/×4 `Compact`, `Span48`, and `SPANF` over `zenpixels` | `archmage`, `magetypes`, `bytemuck` |
-| `avx512`, `strict-fma` | SIMD / FMA codegen flags (no API changes) | *(none)* |
+| `upscale-core` | `Upscaler`, `UpscaleRequest`, `UpscaleWorkspace` for ×2/×4 `Compact`, `Span`, and `SPANF` over `zenpixels` (plus `Upscaler::upscale_jpeg` when combined with `jpeg-restoration-core`) | `archmage`, `magetypes`, `bytemuck` |
+| `upscale-x4` | Embeds the default ×4 RGB super-resolution weights (currently 261,656-byte f16 `DSCF26`, MIT) and adds `Upscaler::x4()` | *(none beyond `upscale-core`)* |
+| `avx512`, `precise-portable` | SIMD / cross-platform portable math codegen flags (no API changes) | *(none)* |
 
 ## Status
 
 `zensr 0.1` is an early release focused on codec-independent ×1 JPEG restoration (`Restorer::fast_jpeg()` + optional `smart-jpeg-restoration`) and the checked `.zensr` v2 container + `Upscaler` runtime.
 
-- **Measured behavior:** On 480 real `imazen-26` JPEGs (`cjpeg` + `zenjpeg`, q15–q90, photos + mobile screenshots) with corrected binary16 weight decoding and partial-block projection, `fast-jpeg-restoration` achieves **+2.89 mean SSIMULACRA2** (`Routing::Always`/`Auto`, 2.9% harm > 0.1 SSIM2) and **+2.52 mean SSIM2** with `Routing::Smart` (1.9% harm, −20% average latency; on `zenjpeg` inputs harm halves from 4.2% to 2.1% and latency drops 31%).
-- **Known limits:** No routing policy guarantees per-image perceptual improvement, and `Consistency::Projected` records constraint application rather than bit-exact re-encoding. 4:2:2 and 4:4:0 chroma projection is not implemented (luma-only). The embedded `canon4` weights were trained under zensr's historical split policy; a clean split-compliant quality-tier ×1 model and native Rust DSCF26 ×4 SR model are tracked on the [roadmap](https://github.com/imazen/zensr/blob/main/ROADMAP.md).
+- **Measured behavior:** On 480 real `imazen-26` JPEGs (`cjpeg` + `zenjpeg`, q15–q90, photos + mobile screenshots) with corrected binary16 weight decoding and partial-block projection, `fast-jpeg-restoration` achieves **+2.89 mean SSIMULACRA2** (`Routing::Always`/`Auto`, 2.9% harm > 0.1 SSIM2) and **+2.52 mean SSIM2** with `Routing::Smart` (1.9% harm, −20% average latency; on `zenjpeg` inputs harm halves from 4.2% to 2.1% and latency drops 31%). Under `upscale-x4`, native Rust `DSCF26` ×4 runs in **37.5 ms** (128→512, 4T) / **102.6 ms** (256→1024, 4T) on x86-64 AVX-512 with 64.2–70.4 dB PSNR vs PyTorch f32 goldens and bit-exact whole-image vs tiled output. On 336 strictly held-out `imazen-26` `test` JPEGs, `Upscaler::upscale_jpeg` (`canon4` → `DSCF26` ×4) adds **+0.63 to +5.47 mean SSIM2** with **0/224 harm** across `q20..q95` and `d1.0..d7.0` while automatically bypassing near-pristine JPEGs (`q >= 96` / `d <= 0.46`).
+- **Known limits:** No routing policy guarantees per-image perceptual improvement, and `Consistency::Projected` records constraint application rather than bit-exact re-encoding. 4:2:2 and 4:4:0 chroma projection is not implemented (luma-only). The embedded `canon4` weights were trained under zensr's historical split policy; a clean split-compliant quality-tier ×1 model is tracked on the [roadmap](https://github.com/imazen/zensr/blob/main/ROADMAP.md).
 - **Documentation:** [API guide](https://github.com/imazen/zensr/blob/main/docs/API.md) · [Routing](https://github.com/imazen/zensr/blob/main/docs/DEFAULT_ROUTING.md) · [Model containers](https://github.com/imazen/zensr/blob/main/docs/MODEL_CONTAINER.md) · [Models & training](https://github.com/imazen/zensr/blob/main/docs/MODELS.md) · [Roadmap](https://github.com/imazen/zensr/blob/main/ROADMAP.md) · [Changelog](https://github.com/imazen/zensr/blob/main/CHANGELOG.md).
 
 ### Production Supply Chain
@@ -112,6 +123,7 @@ Dual-licensed under a [commercial permissive license](https://github.com/imazen/
 
 - **Commercial permissive — All Products Pack ($1+):** For as little as $1 (startup/OSS tiers, sliding scale by org size, 40% off for charities), buy a permissive-style (Apache-ish) license to use **ALL** of our products — every `zen*` crate, [Imageflow](https://github.com/imazen/imageflow), and [ImageResizer](https://github.com/imazen/resizer) — in closed-source and SaaS projects with no source-sharing requirement. [Pricing & 60-day free trial →](https://www.imazen.io/pricing)
 - **AGPL-3.0:** Free for open use; requires sharing source if you distribute or serve over a network/SaaS.
+- **Third-party weights, license & citation (`upscale-x4`):** Embedded `weights/dscf26_x4_f16.raw` weights are converted from [Yaozzz666/DSCF-SR](https://github.com/Yaozzz666/DSCF-SR) (`team23_DSCF`, MIT License, Copyright (c) 2025 BinRen). Paper: Xinning Chai, Yao Zhang, Yuxuan Zhang, Zhengxue Cheng, Yingsheng Qin, Yucai Yang, and Li Song, *"Distillation-Supervised Convolutional Low-Rank Adaptation for Efficient Image Super-Resolution"*, CVPRW / NTIRE 2025 ([arXiv:2504.11271](https://arxiv.org/abs/2504.11271)). Verbatim MIT license and BibTeX are packaged in [THIRD_PARTY_LICENSES.md](https://github.com/imazen/zensr/blob/main/crates/zensr/THIRD_PARTY_LICENSES.md) and `weights/LICENSE-DSCF26-MIT`.
 
 ## Part of the Imazen Ecosystem
 

@@ -121,7 +121,7 @@ impl ModelBundle {
                 29 * nf + nc * (9 * nf * nf + 2 * nf) + 27 * nf * scale * scale + 3 * scale * scale
             }
             1 => return Err(model_err("unsupported Compact channel geometry")),
-            2 if nf == 48 && nc == 6 && scale != 1 => {
+            2 if (4..=64).contains(&nf) && nc == 6 && scale != 1 => {
                 28 * nf
                     + 19 * (9 * nf * nf + nf)
                     + 4 * nf * nf
@@ -129,7 +129,11 @@ impl ModelBundle {
                     + 27 * nf * scale * scale
                     + 3 * scale * scale
             }
-            2 => return Err(model_err("Span48 requires nf=48, nc=6 and scale=2 or 4")),
+            2 => {
+                return Err(model_err(
+                    "Span requires 4..=64 channels, nc=6 and scale=2 or 4",
+                ));
+            }
             _ => return Err(model_err("unknown model architecture")),
         };
         if count.checked_mul(word) != Some(weights_len) {
@@ -137,9 +141,7 @@ impl ModelBundle {
         }
         #[cfg(not(feature = "upscale-core"))]
         if arch == 2 {
-            return Err(model_err(
-                "Span48 model requires the `upscale-core` feature",
-            ));
+            return Err(model_err("Span model requires the `upscale-core` feature"));
         }
         #[cfg(not(feature = "upscale-core"))]
         if scale != 1 {
@@ -166,13 +168,11 @@ impl ModelBundle {
         } else {
             #[cfg(feature = "upscale-core")]
             {
-                AdoptedModel::load_span48(&raw, scale).map_err(model_err)?
+                AdoptedModel::load_span(&raw, nf, scale).map_err(model_err)?
             }
             #[cfg(not(feature = "upscale-core"))]
             {
-                return Err(model_err(
-                    "Span48 model requires the `upscale-core` feature",
-                ));
+                return Err(model_err("Span model requires the `upscale-core` feature"));
             }
         };
         if space == 1 {
@@ -795,5 +795,56 @@ mod tests {
             hex(zenhash::xxh3_128(weights).to_le_bytes()),
             "6843094c35d45810b20d42b4ee0c47ed"
         );
+    }
+
+    #[test]
+    fn span_container_supports_arbitrary_channels_including_dscf26() {
+        // Synthetic arch=2, nf=26, nc=6, scale=4 f16 container (DSCF26 geometry: 130,828 params).
+        let nf = 26usize;
+        let nc = 6usize;
+        let scale = 4usize;
+        let count = 28 * nf
+            + 19 * (9 * nf * nf + nf)
+            + 4 * nf * nf
+            + nf
+            + 27 * nf * scale * scale
+            + 3 * scale * scale;
+        assert_eq!(count, 130_828);
+        let weights = vec![0u8; count * 2];
+        let mut meta = Vec::new();
+        string(&mut meta, "dscf26_x4_synthetic");
+        meta.extend([2, 0, scale as u8]);
+        meta.extend((nf as u16).to_le_bytes());
+        meta.extend((nc as u16).to_le_bytes());
+        meta.extend([0, 1]);
+        let mut policy = vec![0u8]; // mode 0 manual
+        policy.extend(1u32.to_le_bytes());
+        policy.extend(0u32.to_le_bytes());
+        f32s(&mut policy, &[9.5, 0.25]);
+        policy.push(1);
+        f32s(
+            &mut policy,
+            &[
+                0.35, 0.10, 0.06, 0.15, 0.35, 0.45, 0.45, 0.5, 1.5, 0.25, 6.0,
+            ],
+        );
+        policy.extend_from_slice(&xxh3_128_parts(&meta, &weights));
+        let container = seal(&meta, &policy, &weights);
+
+        #[cfg(feature = "upscale-core")]
+        {
+            let bundle = ModelBundle::from_bytes(&container).expect("valid Span(26) container");
+            assert_eq!(bundle.name(), "dscf26_x4_synthetic");
+            assert_eq!(bundle.kind(), ModelKind::Span);
+            assert_eq!(bundle.scale(), 4);
+            let up = bundle.into_upscaler().expect("Span(26) into_upscaler");
+            assert_eq!(up.kind(), ModelKind::Span);
+            assert_eq!(up.scale(), 4);
+        }
+        #[cfg(not(feature = "upscale-core"))]
+        {
+            let err = ModelBundle::from_bytes(&container).err().unwrap();
+            assert!(err.error().to_string().contains("upscale-core"));
+        }
     }
 }

@@ -319,6 +319,7 @@ fn f32_colour_and_sr_metadata_follow_the_model() {
         (1, 4, 0, 1, 0),
         (1, 4, 0, 2, 1),
         (1, 4, 1, 4, 0),
+        (2, 26, 6, 4, 0),
         (2, 48, 6, 2, 0),
         (2, 48, 6, 4, 0),
     ] {
@@ -354,7 +355,7 @@ fn f32_colour_and_sr_metadata_follow_the_model() {
         let legacy = if arch == 1 {
             AdoptedModel::load_compact(&weights, nf, nc, scale)
         } else {
-            AdoptedModel::load_span48(&weights, scale)
+            AdoptedModel::load_span(&weights, nf, scale)
         }
         .unwrap();
         let input = vec![0.2f32; 3 * 8 * 8];

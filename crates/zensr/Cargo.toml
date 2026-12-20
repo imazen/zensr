@@ -20,6 +20,7 @@ include = [
     "README.crates.md",
     "LICENSE-AGPL3",
     "LICENSE-COMMERCIAL",
+    "THIRD_PARTY_LICENSES.md",
 ]
 
 [dependencies]
@@ -39,7 +40,7 @@ zenbench = { version = "0.1.12", features = ["heap-profiling"] }
 
 [features]
 # All capabilities are strictly opt-in and additive. Only `avx512`, `__tier_v4`,
-# and `strict-fma` affect SIMD/codegen lowering; every other feature exposes
+# and `precise-portable` affect SIMD/codegen lowering; every other feature exposes
 # additional types, constructors, or enum variants without altering existing APIs.
 default = []
 
@@ -66,13 +67,19 @@ smart-jpeg-restoration = [
 model-loader = ["dep:archmage", "dep:magetypes", "dep:zenhash"]
 
 # Runtime for x2/x4 super-resolution (`Upscaler`, `UpscaleRequest`,
-# `UpscaleWorkspace` over `Compact` x2/x4, `Span48`, and `SPANF`).
+# `UpscaleWorkspace` over `Compact` x2/x4, `Span` x2/x4, and `SPANF` x4).
 upscale-core = ["dep:archmage", "dep:magetypes", "dep:bytemuck"]
+
+# Embeds the default x4 RGB super-resolution weights (currently 256 KiB f16
+# DSCF26, MIT, Yaozzz666/DSCF-SR; see THIRD_PARTY_LICENSES.md) and adds
+# `Upscaler::x4()`.
+upscale-x4 = ["upscale-core"]
 
 # Codegen / SIMD tier selection flags.
 avx512 = ["archmage?/avx512", "magetypes?/avx512", "zenhash?/avx512"]
-# One-rounding WASM reference; default WASM follows the module SIMD capabilities.
-strict-fma = []
+# Cross-platform deterministic portable math (e.g., one-rounding FMA on WASM);
+# default WASM follows the module SIMD capabilities.
+precise-portable = []
 
 # Internal / non-production features (hidden from docs.rs and crates.io; not covered by semver).
 # AVX-512-baseline-without-v4x CPUs (Skylake-X era) get their own f32x16 tier.
@@ -112,8 +119,9 @@ features = [
     "smart-jpeg-restoration",
     "model-loader",
     "upscale-core",
+    "upscale-x4",
     "avx512",
-    "strict-fma",
+    "precise-portable",
 ]
 rustdoc-args = ["--cfg", "docsrs"]
 

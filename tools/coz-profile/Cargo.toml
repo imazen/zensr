@@ -41,4 +41,4 @@ __tier_v4 = ["avx512", "zensr/__tier_v4"]
 # Runtime cfg names that are deliberately unavailable as tool features when
 # compiling runtime_unit directly.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(zensr_nan_debug)', 'cfg(feature, values("fast-jpeg-restoration", "smart-jpeg-restoration", "model-loader", "strict-fma"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(zensr_nan_debug)', 'cfg(feature, values("fast-jpeg-restoration", "smart-jpeg-restoration", "model-loader", "upscale-x4", "precise-portable"))'] }

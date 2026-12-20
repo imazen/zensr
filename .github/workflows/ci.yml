@@ -45,6 +45,9 @@ jobs:
             "fast-jpeg-restoration" \
             "fast-jpeg-restoration,model-loader" \
             "upscale-core" \
+            "upscale-x4" \
+            "upscale-x4,precise-portable" \
+            "fast-jpeg-restoration,upscale-x4" \
             "upscale-core,model-loader"
           do
             cargo check --locked --target wasm32-unknown-unknown -p zensr --no-default-features --features "$feat"
@@ -102,8 +105,8 @@ jobs:
       - name: Test (zensr smart-jpeg-restoration + model-loader)
         run: cargo test --locked -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration,model-loader
 
-      - name: Test (zensr upscale-core + model-loader)
-        run: cargo test --locked -p zensr --no-default-features --features upscale-core,model-loader
+      - name: Test (zensr upscale-x4 + fast-jpeg-restoration + model-loader)
+        run: cargo test --locked -p zensr --no-default-features --features fast-jpeg-restoration,upscale-x4,model-loader
 
       - name: Test (zensr all-features)
         run: cargo test --locked -p zensr --all-features
@@ -167,7 +170,7 @@ jobs:
       - name: Rustdoc (warnings denied)
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --no-deps -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration,model-loader,upscale-core,avx512,strict-fma
+        run: cargo doc --locked --no-deps -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration,model-loader,upscale-core,upscale-x4,avx512,precise-portable
       - name: Package check
         run: cargo package --locked -p zensr
       - name: Clippy (zensr feature matrix)
@@ -178,10 +181,12 @@ jobs:
             "fast-jpeg-restoration" \
             "model-loader" \
             "upscale-core" \
+            "upscale-x4" \
+            "fast-jpeg-restoration,upscale-x4" \
             "fast-jpeg-restoration,model-loader" \
             "fast-jpeg-restoration,smart-jpeg-restoration" \
             "fast-jpeg-restoration,smart-jpeg-restoration,model-loader" \
-            "upscale-core,model-loader" \
+            "upscale-x4,model-loader" \
             "upscale-core,__internals"
           do
             cargo clippy --locked -p zensr --no-default-features --features "$feat" --all-targets -- -D warnings
@@ -203,7 +208,7 @@ jobs:
       - name: Check zensr core features on MSRV 1.89
         run: |
           cargo check --locked -p zensr --no-default-features
-          cargo check --locked -p zensr --no-default-features --features fast-jpeg-restoration,model-loader,upscale-core
+          cargo check --locked -p zensr --no-default-features --features fast-jpeg-restoration,model-loader,upscale-x4
       - uses: dtolnay/rust-toolchain@1.93
       - name: Check zensr all-features (smart-jpeg-restoration) on 1.93
         run: cargo check --locked -p zensr --all-features

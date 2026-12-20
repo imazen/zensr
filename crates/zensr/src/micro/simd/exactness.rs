@@ -715,6 +715,24 @@ fn adopted_models_tiled_equals_whole_bitwise() {
             AdoptedModel::load_span48(&span48_weights(s, 990 + s as u32), s).unwrap(),
         ));
     }
+    #[cfg(feature = "upscale-core")]
+    {
+        // DSCF-26 geometry (fc = 26 -> zero-padded to 28): verify whole/tiled/MT parity.
+        let fc = 26usize;
+        let s = 4usize;
+        let s2 = s * s;
+        let n = (3 * fc * 9 + fc)
+            + 18 * (fc * fc * 9 + fc)
+            + (fc * fc * 9 + fc)
+            + (4 * fc * fc + fc)
+            + (fc * 3 * s2 * 9 + 3 * s2);
+        let mut g26 = Lcg(0x5eed_0026);
+        let w26 = g26.vec(n, 0.04);
+        models.push((
+            "span26 s4".into(),
+            AdoptedModel::load_span(&w26, fc, s).unwrap(),
+        ));
+    }
     let mut g = Lcg(0x5eed_0004);
     for (name, m) in &models {
         for (h, w) in [(5usize, 7usize), (37, 53)] {
