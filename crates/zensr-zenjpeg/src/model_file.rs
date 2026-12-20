@@ -100,7 +100,7 @@ impl ModelBundle {
         }
         let policy = RuntimePolicy::read(policy_bytes, meta_bytes, weights)?;
         let raw = if encoding == 1 {
-            zensr::decode_all_f16(weights)
+            zensr::micro::decode_all_f16(weights)
         } else {
             weights
                 .as_chunks::<4>()
@@ -162,7 +162,7 @@ impl ModelBundle {
     /// JPEG restoration requires a ×1 model. Uncalibrated files require an
     /// explicit `Routing::Always` or `Routing::Never` request.
     pub fn into_restorer(self) -> Result<Restorer, String> {
-        if self.model.scale != 1 {
+        if self.model.scale() != 1 {
             return Err("JPEG restoration requires a x1 model".into());
         }
         Ok(Restorer::from_bundle(self.model, self.budget, self.policy))
@@ -265,9 +265,7 @@ impl RuntimePolicy {
             }
             let schema = r.take(16)?;
             #[cfg(feature = "chooser")]
-            if schema
-                != zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes()
-            {
+            if schema != crate::decoded_router_features::canonical_schema_digest() {
                 return Err("unsupported decoded feature schema".into());
             }
             #[cfg(not(feature = "chooser"))]

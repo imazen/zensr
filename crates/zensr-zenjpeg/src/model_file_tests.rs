@@ -93,9 +93,12 @@ pub(crate) fn canon4_bytes(mode: u8) -> Vec<u8> {
         }
     }
     if mode == 1 {
-        policy.extend_from_slice(
-            &zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes(),
-        );
+        let mut h = zenhash::Xxh3::new();
+        for &(_, qual) in &crate::decoded_router_features::PIXELS {
+            h.update(qual.as_bytes());
+            h.update(b"\n");
+        }
+        policy.extend_from_slice(&h.digest128().to_le_bytes());
         f64s(&mut policy, &candidate::MEAN);
         f64s(&mut policy, &candidate::SCALE);
         f64s(&mut policy, &candidate::GAIN);
@@ -168,7 +171,7 @@ fn manual_policy_requires_an_explicit_choice() {
     assert!(error(&bytes).contains("non-finite model weights"));
     let bundle = ModelBundle::from_bytes(&canon4_bytes(0)).unwrap();
     assert_eq!(bundle.name(), "dejpeg_rt24i_canon4");
-    assert_eq!(bundle.model().scale, 1);
+    assert_eq!(bundle.model().scale(), 1);
     let restorer = bundle.into_restorer().unwrap();
     assert!(restorer
         .restore(&[])
@@ -237,7 +240,7 @@ fn coefficient_container_preserves_existing_pixels_and_policy() {
         .unwrap()
         .into_restorer()
         .unwrap();
-    let raw = zensr::decode_all_f16(include_bytes!(
+    let raw = zensr::micro::decode_all_f16(include_bytes!(
         "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
     ));
     let legacy = Restorer::new().with_tier(
@@ -280,7 +283,7 @@ fn decoded_container_preserves_default_decisions_and_pixels() {
         .unwrap()
         .into_restorer()
         .unwrap();
-    let raw = zensr::decode_all_f16(include_bytes!(
+    let raw = zensr::micro::decode_all_f16(include_bytes!(
         "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
     ));
     let legacy = Restorer::new().with_tier(
@@ -339,7 +342,7 @@ fn f32_colour_and_sr_metadata_follow_the_model() {
         let mut raw = Vec::new();
         f32s(&mut raw, &weights);
         let bundle = ModelBundle::from_bytes(&seal(&meta, policy, &raw)).unwrap();
-        assert_eq!(bundle.model().scale, scale);
+        assert_eq!(bundle.model().scale(), scale);
         assert_eq!(
             bundle.model().space(),
             if space == 0 {
@@ -424,7 +427,7 @@ fn model_router_and_pipeline_values_control_the_request() {
 #[test]
 fn bad_router_schema_scales_and_categories_fail_loading() {
     let original = canon4_bytes(1);
-    let schema = zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes();
+    let schema = crate::decoded_router_features::canonical_schema_digest();
     let offset = original
         .windows(16)
         .position(|w| w == schema.as_slice())

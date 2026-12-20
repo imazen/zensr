@@ -15,7 +15,7 @@ how-far = "0.1.0"
 magetypes = { version = "0.9.33", default-features = false, features = ["std"] }
 whereat = "0.1.5"
 zenpixels = { version = "0.6.0", default-features = false, features = ["std"] }
-zensr = { path = "../../crates/zensr", features = ["jpeg-restoration-core", "upscale-core"] }
+zensr = { path = "../../crates/zensr", features = ["jpeg-restoration-core", "upscale-core", "__internals"] }
 
 [profile.release]
 debug = 1
@@ -35,11 +35,10 @@ default = ["avx512", "jpeg-restoration-core", "upscale-core"]
 jpeg-restoration-core = ["zensr/jpeg-restoration-core"]
 upscale-core = ["zensr/upscale-core"]
 avx512 = ["zensr/avx512", "magetypes/avx512"]
-internals = ["zensr/internals"]
-tier_v4 = ["avx512", "zensr/tier_v4"]
-nan-debug = ["zensr/nan-debug"]
+__internals = ["zensr/__internals"]
+__tier_v4 = ["avx512", "zensr/__tier_v4"]
 
 # Runtime cfg names that are deliberately unavailable as tool features when
 # compiling runtime_unit directly.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("fast-jpeg-restoration", "smart-jpeg-restoration", "model-loader", "strict-fma"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(zensr_nan_debug)', 'cfg(feature, values("fast-jpeg-restoration", "smart-jpeg-restoration", "model-loader", "strict-fma"))'] }

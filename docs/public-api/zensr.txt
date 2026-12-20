@@ -1,0 +1,247 @@
+# zensr public API — supported surface (default features)
+# (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
+# Encodings: crate-name prefix stripped; auto traits collapse to a
+# count + exceptions; trait impls collapse to one roster line per
+# type (method signatures live at the trait definition); blanket
+# impls omitted; re-export duplicates annotated `[also: path]`.
+# DO NOT EDIT BY HAND — commit regenerated changes with the code.
+#
+# files: zensr.txt 212 lines (supported surface) | zensr.features.txt 381 added (features: avx512,fast-jpeg-restoration,jpeg-restoration-core,model-loader,smart-jpeg-restoration,strict-fma,upscale-core) | zensr.internal.txt 73 lines (94 hidden + 8 excluded-feature)
+
+## summary
+#
+#   pub modules                                 2
+#   pub types (struct/enum/trait/alias)        24
+#   pub consts/statics                         74
+#   inherent methods                           33
+#   struct fields                              12
+#   enum variants                              57
+#   re-exports                                 10
+#   trait roster entries (type × trait)        97
+#   auto-trait-complete types                  16
+#   auto-trait exceptions                       1
+#
+# per-module pub lines:
+#   (root)                          138
+#   source                           74
+
+## items (192 lines)
+
+pub mod zensr
+pub use At
+pub use NoPulse
+pub use PixelBuf
+pub use PixelFormat
+pub use PixelView
+pub use PixelViewMut
+pub use Pulse
+pub use Stop
+pub use StopReason
+pub use Unstoppable
+pub mod source
+#[non_exhaustive] pub enum source::DecodeMode
+pub source::DecodeMode::Deblocked
+pub source::DecodeMode::Plain
+pub source::EncoderFamily::CjpegliXyb
+pub source::EncoderFamily::CjpegliYcbcr
+pub source::EncoderFamily::IjgFamily
+pub source::EncoderFamily::ImageMagick
+pub source::EncoderFamily::LibjpegTurbo
+pub source::EncoderFamily::Mozjpeg
+pub source::EncoderFamily::Photoshop
+pub source::EncoderFamily::Unknown
+pub source::EncoderFamily::WindowsImaging
+pub const fn source::EncoderFamily::as_str(self) -> &'static str [also: (root)]
+pub fn source::EncoderFamily::from_name(&str) -> Self
+pub const fn source::EncoderFamily::is_cjpegli(self) -> bool [also: (root)]
+pub const fn source::EncoderFamily::is_round_to_nearest(self) -> bool [also: (root)]
+pub source::QualityScale::ButteraugliDistance
+pub source::QualityScale::IjgQuality
+pub source::QualityScale::MozjpegQuality
+pub source::QualityScale::Unknown
+pub source::QualityScale::WindowsQuality
+pub const fn source::QualityScale::as_str(self) -> &'static str [also: (root)]
+pub fn source::QualityScale::from_name(&str) -> Self
+pub source::Subsampling::Gray
+pub source::Subsampling::Other
+pub source::Subsampling::S420
+pub source::Subsampling::S422
+pub source::Subsampling::S440
+pub source::Subsampling::S444
+pub const fn source::Subsampling::as_str(self) -> &'static str [also: (root)]
+pub fn source::Subsampling::from_name(&str) -> Self
+pub fn source::CoefficientsView<'a>::first(&self) -> core::option::Option<&source::Component<'a>>
+pub fn source::CoefficientsView<'a>::get(&self, usize) -> core::option::Option<&source::Component<'a>>
+pub const fn source::CoefficientsView<'a>::is_empty(&self) -> bool [also: (root)]
+pub fn source::CoefficientsView<'a>::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = &source::Component<'a>>
+pub const fn source::CoefficientsView<'a>::len(&self) -> usize [also: (root)]
+pub fn source::CoefficientsView<'a>::new(&[source::Component<'a>], &'a [core::option::Option<[u16; 64]>]) -> Self
+pub fn source::CoefficientsView<'a>::quant_table_natural(&self, u8) -> core::option::Option<&'a [u16; 64]>
+pub fn source::CoefficientsView<'a>::quant_table_zigzag(&self, u8) -> core::option::Option<[u16; 64]>
+pub const fn source::CoefficientsView<'a>::quant_tables(&self) -> &'a [core::option::Option<[u16; 64]>] [also: (root)]
+pub const fn source::CoefficientsView<'a>::total_components(&self) -> usize [also: (root)]
+pub struct source::Component<'a>
+pub const fn source::Component<'a>::blocks_high(&self) -> usize
+pub const fn source::Component<'a>::blocks_wide(&self) -> usize
+pub const fn source::Component<'a>::coeffs(&self) -> &'a [i16]
+pub const fn source::Component<'a>::dct_blocks(&self) -> source::JpegDctBlocks<'a>
+pub fn source::Component<'a>::from_dct_blocks(source::JpegDctBlocks<'a>, u8, u8, u8) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub const fn source::Component<'a>::h_samp(&self) -> u8
+pub fn source::Component<'a>::new(&'a [i16], usize, usize, u8, u8, u8) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub const fn source::Component<'a>::quant_table_idx(&self) -> u8
+pub const fn source::Component<'a>::v_samp(&self) -> u8
+pub struct source::Dimensions
+pub source::Dimensions::height: u32
+pub source::Dimensions::width: u32
+pub const fn source::Dimensions::new(u32, u32) -> Self
+pub struct source::EncodedRgb8<'a>
+pub const fn source::EncodedRgb8<'a>::data(&self) -> &'a [u8]
+pub const fn source::EncodedRgb8<'a>::dimensions(&self) -> (u32, u32)
+pub fn source::EncodedRgb8<'a>::from_pixel_view(zenpixels::pixel::view::PixelView<'a>) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub const fn source::EncodedRgb8<'a>::height(&self) -> u32
+pub fn source::EncodedRgb8<'a>::new(&'a [u8], u32, u32) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn source::EncodedRgb8<'a>::new_strided(&'a [u8], u32, u32, usize) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub const fn source::EncodedRgb8<'a>::stride(&self) -> usize
+pub const fn source::EncodedRgb8<'a>::width(&self) -> u32
+pub const fn source::JpegDctBlocks<'a>::blocks_high(&self) -> usize [also: (root)]
+pub const fn source::JpegDctBlocks<'a>::blocks_wide(&self) -> usize [also: (root)]
+pub const fn source::JpegDctBlocks<'a>::coeffs(&self) -> &'a [i16] [also: (root)]
+pub fn source::JpegDctBlocks<'a>::new(&'a [i16], usize, usize) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub const fn source::JpegDctBlocks<'a>::quant_table(&self) -> core::option::Option<&'a [u16; 64]> [also: (root)]
+pub fn source::JpegDctBlocks<'a>::with_quant_table(self, &'a [u16; 64]) -> Self
+#[non_exhaustive] pub struct source::JpegInfo
+pub const fn source::JpegInfo::adaptive_quantization(&self) -> core::option::Option<bool>
+pub const fn source::JpegInfo::dimensions(&self) -> source::Dimensions
+pub const fn source::JpegInfo::encoded_len(&self) -> usize
+pub const fn source::JpegInfo::encoder(&self) -> source::EncoderFamily
+pub const fn source::JpegInfo::is_recorded(&self) -> bool
+pub const fn source::JpegInfo::jpegli_aq_off(&self) -> bool
+pub const fn source::JpegInfo::new(source::Dimensions, u8) -> Self
+pub const fn source::JpegInfo::num_components(&self) -> u8
+pub const fn source::JpegInfo::quality(&self) -> source::Quality
+pub const fn source::JpegInfo::subsampling(&self) -> source::Subsampling
+pub const fn source::JpegInfo::with_adaptive_quantization(self, core::option::Option<bool>) -> Self
+pub const fn source::JpegInfo::with_encoded_len(self, usize) -> Self
+pub const fn source::JpegInfo::with_encoder(self, source::EncoderFamily) -> Self
+pub const fn source::JpegInfo::with_quality(self, source::Quality) -> Self
+pub const fn source::JpegInfo::with_subsampling(self, source::Subsampling) -> Self
+#[non_exhaustive] pub struct source::Needs
+pub const fn source::Needs::coefficients(&self) -> bool
+pub const fn source::Needs::coefficients_only() -> Self
+pub const fn source::Needs::pixels(&self) -> core::option::Option<source::DecodeMode>
+pub const fn source::Needs::pixels_and_coefficients(source::DecodeMode) -> Self
+pub const fn source::Needs::pixels_only(source::DecodeMode) -> Self
+#[non_exhaustive] pub struct source::Quality
+pub source::Quality::recorded: bool
+pub source::Quality::scale: source::QualityScale
+pub source::Quality::value: f32
+pub const fn source::Quality::new(f32, source::QualityScale) -> Self
+pub const fn source::Quality::unknown() -> Self
+pub const fn source::Quality::with_recorded(self, bool) -> Self
+pub const source::ZIGZAG_TO_NATURAL: [usize; 64]
+pub trait source::Source
+pub fn source::Source::coefficients_view(&self) -> core::result::Result<core::option::Option<source::CoefficientsView<'_>>, whereat::at::At<RestoreError>>
+pub fn source::Source::info(&self) -> &source::JpegInfo
+pub fn source::Source::pixels(&self, source::DecodeMode) -> core::result::Result<source::EncodedRgb8<'_>, whereat::at::At<RestoreError>>
+pub fn source::Source::prepare(&mut self, source::Needs, &dyn enough::Stop) -> core::result::Result<(), whereat::at::At<RestoreError>>
+#[non_exhaustive] pub enum Budget
+pub Budget::Quality
+pub Budget::Realtime
+#[non_exhaustive] pub enum EncoderFamily [also: source]
+pub EncoderFamily::CjpegliXyb
+pub EncoderFamily::CjpegliYcbcr
+pub EncoderFamily::IjgFamily
+pub EncoderFamily::ImageMagick
+pub EncoderFamily::LibjpegTurbo
+pub EncoderFamily::Mozjpeg
+pub EncoderFamily::Photoshop
+pub EncoderFamily::Unknown
+pub EncoderFamily::WindowsImaging
+pub fn source::EncoderFamily::from_name(&str) -> Self
+#[non_exhaustive] pub enum Parallelism
+pub Parallelism::Auto
+pub Parallelism::Fixed(core::num::nonzero::NonZeroUsize)
+pub Parallelism::Single
+pub fn Parallelism::resolve(self) -> usize
+#[non_exhaustive] pub enum QualityScale [also: source]
+pub QualityScale::ButteraugliDistance
+pub QualityScale::IjgQuality
+pub QualityScale::MozjpegQuality
+pub QualityScale::Unknown
+pub QualityScale::WindowsQuality
+pub fn source::QualityScale::from_name(&str) -> Self
+#[non_exhaustive] pub enum RestoreError
+pub RestoreError::Analysis(alloc::string::String)
+pub RestoreError::InvalidInput(&'static str)
+pub RestoreError::LimitExceeded
+pub RestoreError::LimitExceeded::limit: u64
+pub RestoreError::LimitExceeded::requested: u64
+pub RestoreError::LimitExceeded::what: &'static str
+pub RestoreError::Model(alloc::string::String)
+pub RestoreError::OutOfMemory
+pub RestoreError::OutOfMemory::requested: usize
+pub RestoreError::Source(alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>)
+pub RestoreError::Stopped(enough::reason::StopReason)
+pub RestoreError::TierNotLoaded
+pub RestoreError::UnsupportedModel(&'static str)
+pub RestoreError::UnsupportedPixels(&'static str)
+pub fn RestoreError::source(impl core::error::Error + core::marker::Send + core::marker::Sync + 'static) -> Self
+#[non_exhaustive] pub enum Subsampling [also: source]
+pub Subsampling::Gray
+pub Subsampling::Other
+pub Subsampling::S420
+pub Subsampling::S422
+pub Subsampling::S440
+pub Subsampling::S444
+pub fn source::Subsampling::from_name(&str) -> Self
+pub struct CoefficientsView<'a> [also: source]
+pub fn source::CoefficientsView<'a>::first(&self) -> core::option::Option<&source::Component<'a>>
+pub fn source::CoefficientsView<'a>::get(&self, usize) -> core::option::Option<&source::Component<'a>>
+pub fn source::CoefficientsView<'a>::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = &source::Component<'a>>
+pub fn source::CoefficientsView<'a>::new(&[source::Component<'a>], &'a [core::option::Option<[u16; 64]>]) -> Self
+pub fn source::CoefficientsView<'a>::quant_table_natural(&self, u8) -> core::option::Option<&'a [u16; 64]>
+pub fn source::CoefficientsView<'a>::quant_table_zigzag(&self, u8) -> core::option::Option<[u16; 64]>
+pub struct JpegDctBlocks<'a> [also: source]
+pub fn source::JpegDctBlocks<'a>::new(&'a [i16], usize, usize) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn source::JpegDctBlocks<'a>::with_quant_table(self, &'a [u16; 64]) -> Self
+#[non_exhaustive] pub struct Limits
+pub const fn Limits::max_bytes(&self) -> core::option::Option<u64>
+pub const fn Limits::max_pixels(&self) -> core::option::Option<u64>
+pub const fn Limits::max_threads(&self) -> core::option::Option<usize>
+pub const fn Limits::new() -> Self
+pub const fn Limits::with_max_bytes(self, u64) -> Self
+pub const fn Limits::with_max_pixels(self, u64) -> Self
+pub const fn Limits::with_max_threads(self, usize) -> Self
+#[non_exhaustive] pub struct ResourceEstimate
+pub ResourceEstimate::peak_bytes: u64
+pub ResourceEstimate::scratch_bytes: u64
+pub ResourceEstimate::threads: usize
+pub static CODING_RGB8: zenpixels::color::PixelFormat [also: source]
+pub static CODING_RGBF32: zenpixels::color::PixelFormat [also: source]
+pub type RestoreResult<T> = core::result::Result<T, whereat::at::At<RestoreError>>
+
+## trait impls (18 types)
+
+Budget: Clone, Copy, Debug, Eq, Hash, PartialEq
+Limits: Clone, Copy, Debug, Default, Eq, PartialEq
+Parallelism: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+ResourceEstimate: Clone, Copy, Debug, Eq, PartialEq
+RestoreError: Debug, Display, Error
+source::CoefficientsView<'a>: Clone, Copy, Debug
+source::Component<'a>: Clone, Copy, Debug, Eq, PartialEq
+source::DecodeMode: Clone, Copy, Debug, Eq, PartialEq
+source::Dimensions: Clone, Copy, Debug, Eq, Hash, PartialEq
+source::EncodedRgb8<'a>: Clone, Copy, Debug, TryFrom<zenpixels::pixel::view::PixelView<'a>>
+source::EncoderFamily: Clone, Copy, Debug, Default, Display, Eq, FromStr, Hash, PartialEq
+source::JpegDctBlocks<'a>: Clone, Copy, Debug, Eq, PartialEq
+source::JpegInfo: Clone, Copy, Debug, PartialEq
+source::Needs: Clone, Copy, Debug, Eq, PartialEq
+source::Quality: Clone, Copy, Debug, Default, PartialEq
+source::QualityScale: Clone, Copy, Debug, Default, Display, Eq, FromStr, Hash, PartialEq
+source::Subsampling: Clone, Copy, Debug, Default, Display, Eq, FromStr, Hash, PartialEq
+zenpixels::pixel::view::PixelView<'a>: TryFrom<source::EncodedRgb8<'a>>
+
+## auto traits
+
+16 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+RestoreError: !RefUnwindSafe !UnwindSafe

@@ -17,14 +17,14 @@ The corrected decoder is exhaustively verified and product tests pass, but the
 full routing cohort has not been rescored with corrected weights. Numeric
 predictor-vector replay alone does not revalidate delivered-pixel quality.
 
-`api::Restorer::restore(...).run()` uses this policy for default Fidelity requests
-on three-component 420/444 JPEGs at arbitrary resolutions whose shortest edge
-is at least eight pixels. Unsupported layouts and explicit caller routing keep
-the existing rules. Conservative intent also retains its existing policy. The
-public API signatures and `Routing::Auto` threshold behavior are unchanged.
-`Routing::default()` remains the explicit legacy Auto configuration; omitting
-the request override selects the learned default. The lower-level `restore_jpeg`
-function remains available for explicitly configured restoration.
+In `zensr 0.1.0`, default requests always use calibrated header/coefficient
+`Routing::Auto { min_gain: 0.25 }`; enabling `smart-jpeg-restoration` is
+strictly additive and never silently changes default routing. Callers opt into
+this 34-input decoded-feature router explicitly via `Request::smart_routing()`,
+`Options::smart_routing()`, or `Routing::Smart`, and can supply or reuse
+`zenanalyze-api` feature offers (`AnalysisOfferRef` / `WindowOffer`).
+Unsupported layouts and explicit caller routing keep their existing rules.
+Conservative intent raises the routing bar.
 
 The native predictor exports the development-frozen `no_bpp_geometry` ridge gain head and
 logistic harm head, fitted transforms and categorical vocabularies as Rust
@@ -76,11 +76,13 @@ routing at all sizes; its benefit or harm outside 512 is unmeasured. Neither the
 The [VSR review](VSR_REVIEW.md) records independent critique and improvement
 candidates without treating them as measured improvements.
 
-The `chooser` feature now defaults on to supply zenanalyze's pixel analysis. Its
-historical graphics classifier is not used by the new linear router. Builds with
-`--no-default-features` retain the coefficient/quality policy. Use the committed
-lockfile: the workspace's unpublished dependency patches are described in the
-[dependency chain](PRODUCTION_DEPENDENCIES.md).
+The `smart-jpeg-restoration` feature opts into `zenanalyze` / `zenanalyze-api`
+for decoded-pixel feature extraction and two-way offer reuse. The historical
+21-feature `chooser` classifier is gated behind `__internals` and is not used by
+`Routing::Smart` (empirical ablation on 480 real JPEGs confirmed `dct_zero_ac`
+is both more accurate and 12.9× faster than `chooser`). Builds without
+`smart-jpeg-restoration` retain calibrated `Routing::Auto` coefficient/quality
+routing with zero `zenanalyze` dependency. See [dependencies](PRODUCTION_DEPENDENCIES.md).
 
 Reproduction tools:
 

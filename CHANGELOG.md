@@ -7,7 +7,89 @@ history lives in `git log`, `docs/research/PLAN.md`, and `benchmarks/`.)
 
 ### QUEUED BREAKING CHANGES
 
-None queued by the canon4 update.
+None.
+
+## [0.1.0] - 2026-12-20
+
+Initial publishable release of the codec-independent `zensr` crate (MSRV 1.89;
+`smart-jpeg-restoration` requires 1.93; `#![forbid(unsafe_code)]`, `std`, zero
+unpublished normal dependencies).
+
+### Added
+
+- **Single lightweight `zensr` crate with strictly additive default-off features:**
+  Subsumed `zensr-micro` into `zensr` (`default = []` pulls only `zenpixels 0.6`,
+  `how-far`, and `whereat`). Opt-in features add capabilities without silently
+  changing existing defaults: `jpeg-restoration-core`, `fast-jpeg-restoration`
+  (86,406-byte f16 `canon4` weights + `Restorer::fast_jpeg()`),
+  `smart-jpeg-restoration` (`Routing::Smart` + `Request::smart_routing()` +
+  two-way `zenanalyze-api` offer reuse), `model-loader` (`.zensr` v2 containers
+  verified with XXH3-128 via `zenhash`), and `upscale-core`.
+- **Unified checked super-resolution API (`upscale-core`):** Added `Upscaler`,
+  `UpscaleRequest`, and `UpscaleWorkspace` supporting `Compact` ×2/×4,
+  `Span48`, and `SPANF` over `zenpixels::PixelView` / `PixelViewMut` /
+  `PixelBuf` (`RGB8` and `RGBF32`) with cooperative cancellation and resource
+  limits.
+- **Two-way `zenanalyze-api` offer reuse (`smart-jpeg-restoration`):** Added
+  `smart_routing_request()`, `smart_routing_windows()`, `AnalysisWindow`,
+  `AnalysisOfferRef`, `WindowOffer`, `WindowOfferRef`,
+  `Request::analysis_offer` / `analysis_offers`, and `Outcome::analysis_offers`
+  / `take_analysis_offers` so upstream and downstream pipeline stages share
+  feature scans without re-analyzing pixels.
+- **Resource bounds, estimates, and fallible allocation:** Added `Limits`
+  (`max_pixels`, `max_bytes`, `max_threads`), `Parallelism` (`Single`, `Auto`,
+  `Fixed`), `ResourceEstimate`, `Restorer::estimate()`, `Upscaler::estimate()`,
+  fallible `try_reserve` buffer growth returning `RestoreError::OutOfMemory`,
+  and symmetric `Request::run_into(&mut dst, &mut ws)` returning `Summary`.
+- **Root convenience re-exports & public API snapshots:** Re-exported the full
+  stable API plus `At`, `Pulse`, `Stop`, `StopReason`, `NoPulse`, `Unstoppable`,
+  `PixelBuf`, `PixelFormat`, `PixelView`, `PixelViewMut`, `RestoreResult`, and
+  (under `smart-jpeg-restoration`) `Offer` / `OwnedOffer` at the crate root.
+  Added committed `docs/public-api/zensr*.txt` snapshots via `apidoc`.
+
+### Changed
+
+- **Checked `source` boundary & typed `RestoreError`:** Made `JpegDctBlocks`,
+  `Component`, `CoefficientsView`, and `EncodedRgb8` fields private with
+  fallible validating constructors (`At<RestoreError>`), unified `Source` onto
+  `prepare(Needs, &dyn Stop)` and stack-allocated `coefficients_view()`, typed
+  `RestoreError::Source(Box<dyn Error + Send + Sync>)`, and made `Report` a
+  `Copy` zero-allocation struct (`clamped_fraction: [Option<f32>; 3]`).
+- **Honest consistency naming & canonical `.zensr` v2 schema hash:** Renamed
+  `Consistency::Certified` to `Consistency::Projected`, made `Options` preserve
+  `Restorer::default_budget()` when no explicit budget is set, and switched
+  `.zensr` v2 mode-1 schema hashing from raw Rust source bytes to the canonical
+  newline-delimited qualified feature-name list.
+- **Internalized non-production features & marked internal crates `publish = false`:**
+  Prefixed non-production features with `__` (`__internals`, `__tier_v4`) so
+  they stay hidden on docs.rs and crates.io, gated `micro` and legacy `chooser`
+  behind `__internals`, moved `zensr-verify` / `zensr-adopted-verify` to
+  `zensr-bench`, and marked `zensr-zenjpeg` `publish = false`.
+
+### Fixed
+
+- **`Status::Unchanged` pixel fidelity:** Checked `skip_high_q` before
+  requesting deblocking so high-quality skipped inputs return plain decoded
+  pixels rather than deblocked pixels.
+- **Hostile `Source` & CMYK resilience:** Validated DCT grid dimensions and
+  non-zero DQT entries before projection, explicitly rejected 4-component
+  (CMYK) inputs with `SkipReason::UnsupportedColorModel`, added graceful
+  plain-only decode fallback, and removed remaining panic paths in tiled
+  inference and unaligned `RGBF32` pixel views.
+- **Cooperative cancellation inside `Span48`:** Added per-convolution `Pulse`
+  checks in `Span48` forward passes alongside `Compact` and `SPANF`.
+
+### Removed
+
+- **Winograd F(2×2, 3×3) (`ZENSR_WINOGRAD=1`):** Empirically measured
+  1.63×–2.32× *slower* than direct `conv3x3` across all 9 shape/thread
+  configurations on `canon4` and `64×16` under `archmage 0.9.33`.
+- **Unmaintained `zensr-gpu-spike` prototype crate** and unused legacy
+  `qtables` / `jpegli_params` modules from `crates/zensr`.
+- **Public `nan-debug` Cargo feature** (replaced with internal
+  `--cfg zensr_nan_debug`).
+
+## [0.0.x Pre-release History]
 
 ### Fixed
 

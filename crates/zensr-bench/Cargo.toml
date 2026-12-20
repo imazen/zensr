@@ -10,8 +10,9 @@ publish = false
 # not in the product graph. Registry version + the workspace-root patch, so it
 # still resolves the same source as everything else.
 zenanalyze = { version = "0.2.0", features = ["api"] }
+archmage = "0.9.33"
 tract-onnx = "0.23.4"
-zensr = { path = "../zensr", features = ["jpeg-restoration-core", "upscale-core", "internals"] }
+zensr = { path = "../zensr", features = ["jpeg-restoration-core", "upscale-core", "__internals"] }
 # `chooser` pulls zenanalyze in — needed by content_probe, which measures the
 # chooser against the coefficient-domain detector.
 zensr-zenjpeg = { path = "../zensr-zenjpeg", features = ["chooser"] }
@@ -37,6 +38,7 @@ zenbench = { version = "0.1.12", default-features = false, optional = true }
 [features]
 default = ["avx512"]
 avx512 = ["zensr/avx512"]
+__tier_v4 = ["avx512", "zensr/__tier_v4"]
 routing-cost = ["dep:zenbench"]
 
 [[bin]]

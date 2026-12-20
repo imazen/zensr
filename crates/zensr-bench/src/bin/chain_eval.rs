@@ -53,8 +53,8 @@ fn encode_turbo(img: &Rgb8Img, q: u32, td: &Path) -> Vec<u8> {
 fn sr_x2(m: &zensr::micro::adopted::AdoptedModel, lr: &Rgb8Img, threads: usize) -> Rgb8Img {
     let lp = to_planar_f32(lr);
     let mut up = m.upscale_tiled(&lp, lr.h, lr.w, threads, 0);
-    guarded_merge(&mut up, &lp, lr.h, lr.w, m.scale, &GuardConfig::default());
-    planar_to_rgb8(&up, lr.w * m.scale, lr.h * m.scale)
+    guarded_merge(&mut up, &lp, lr.h, lr.w, m.scale(), &GuardConfig::default());
+    planar_to_rgb8(&up, lr.w * m.scale(), lr.h * m.scale())
 }
 
 fn sr_x2_planes(
@@ -65,8 +65,8 @@ fn sr_x2_planes(
     threads: usize,
 ) -> Rgb8Img {
     let mut up = m.upscale_tiled(planes, h, w, threads, 0);
-    guarded_merge(&mut up, planes, h, w, m.scale, &GuardConfig::default());
-    planar_to_rgb8(&up, w * m.scale, h * m.scale)
+    guarded_merge(&mut up, planes, h, w, m.scale(), &GuardConfig::default());
+    planar_to_rgb8(&up, w * m.scale(), h * m.scale())
 }
 
 fn main() {

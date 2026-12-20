@@ -3,15 +3,17 @@
 //! Codec-independent loader matching `docs/MODEL_CONTAINER.md` and
 //! `tools/model_container.py`. Validates container integrity (XXH3-128 via
 //! `zenhash`), weight/metadata binding, parameter bounds, and feature-schema
-//! digest before unpacking weights into [`AdoptedModel`].
+//! digest before unpacking weights for `Restorer` or `Upscaler`.
 
 #[cfg(feature = "jpeg-restoration-core")]
-use crate::ProjectionConfig;
-#[cfg(feature = "jpeg-restoration-core")]
 use crate::api::{Content, Restorer};
+use crate::micro::adopted::{AdoptedModel, ModelKind, ModelSpace};
+#[cfg(feature = "jpeg-restoration-core")]
+use crate::micro::consist::ProjectionConfig;
+use crate::micro::guards::GuardConfig;
 #[cfg(feature = "jpeg-restoration-core")]
 use crate::source::{EncoderFamily, JpegInfo};
-use crate::{AdoptedModel, Budget, GuardConfig, ModelSpace, RestoreError};
+use crate::{Budget, RestoreError};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -38,13 +40,26 @@ fn xxh3_128_parts(a: &[u8], b: &[u8]) -> [u8; 16] {
 ///
 /// Loading validates the entire file before unpacking weights. The CPU-dispatched
 /// model kernels pack weights once; reuse the loaded [`ModelBundle`] or the
-/// [`Restorer`] produced by `ModelBundle::into_restorer`.
+/// `Restorer` produced by `ModelBundle::into_restorer`.
 pub struct ModelBundle {
     name: String,
     model: AdoptedModel,
     budget: Budget,
     #[cfg_attr(not(feature = "jpeg-restoration-core"), allow(dead_code))]
     pub(crate) policy: Arc<RuntimePolicy>,
+}
+
+impl core::fmt::Debug for ModelBundle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ModelBundle")
+            .field("name", &self.name)
+            .field("kind", &self.model.kind())
+            .field("scale", &self.model.scale())
+            .field("space", &self.model.space())
+            .field("budget", &self.budget)
+            .field("calibrated", &(self.policy.mode != 0))
+            .finish_non_exhaustive()
+    }
 }
 
 impl ModelBundle {
@@ -161,7 +176,7 @@ impl ModelBundle {
             }
         };
         if space == 1 {
-            model.set_space(ModelSpace::Ycbcr);
+            model.set_space_internal(ModelSpace::Ycbcr);
         }
         Ok(Self {
             name,
@@ -183,9 +198,11 @@ impl ModelBundle {
             return Err(model_err("model file exceeds size limit"));
         }
         let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size as usize)
-            .map_err(|_| model_err("model allocation failed"))?;
+        bytes.try_reserve_exact(size as usize).map_err(|_| {
+            at!(RestoreError::OutOfMemory {
+                requested: size as usize,
+            })
+        })?;
         file.take(LIMIT as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| model_err(format!("read model: {e}")))?;
@@ -198,16 +215,59 @@ impl ModelBundle {
         &self.name
     }
 
+    /// Container format version (`2`).
+    #[must_use]
+    pub const fn format_version(&self) -> u32 {
+        FORMAT_VERSION
+    }
+
+    /// Output spatial scale factor (`1` for restoration, `2` or `4` for upscaling).
+    #[must_use]
+    pub fn scale(&self) -> u32 {
+        self.model.scale() as u32
+    }
+
+    /// High-level model architecture family.
+    #[must_use]
+    pub fn kind(&self) -> ModelKind {
+        self.model.kind()
+    }
+
+    /// Colour space the model weights expect.
+    #[must_use]
+    pub fn space(&self) -> ModelSpace {
+        self.model.space()
+    }
+
+    /// True when this container carries weight-bound routing calibration
+    /// (mode 1 or mode 2); false for manual mode-0 containers.
+    #[must_use]
+    pub fn is_calibrated(&self) -> bool {
+        self.policy.mode != 0
+    }
+
     /// The compute tier declared in the container metadata.
     #[must_use]
     pub fn budget(&self) -> Budget {
         self.budget
     }
 
-    /// The loaded CPU-dispatched model, also usable for separate ×2/×4 SR.
+    /// Internal CPU-dispatched model handle (unstable; requires `__internals`).
+    #[cfg(feature = "__internals")]
+    #[doc(hidden)]
     #[must_use]
     pub fn model(&self) -> &AdoptedModel {
         &self.model
+    }
+
+    #[cfg(feature = "jpeg-restoration-core")]
+    pub(crate) fn into_restorer_parts(
+        self,
+    ) -> Result<(AdoptedModel, Budget, Arc<RuntimePolicy>), At<RestoreError>> {
+        if self.model.scale() != 1 {
+            return Err(model_err("JPEG restoration requires a x1 model"));
+        }
+        Ok((self.model, self.budget, self.policy))
     }
 
     /// Construct a reusable JPEG [`Restorer`] carrying this file's model and
@@ -216,10 +276,23 @@ impl ModelBundle {
     /// or `Routing::Never` request.
     #[cfg(feature = "jpeg-restoration-core")]
     pub fn into_restorer(self) -> Result<Restorer, At<RestoreError>> {
-        if self.model.scale != 1 {
-            return Err(model_err("JPEG restoration requires a x1 model"));
+        let (model, budget, policy) = self.into_restorer_parts()?;
+        Ok(Restorer::from_bundle(model, budget, policy))
+    }
+
+    /// Construct a reusable [`Upscaler`](crate::upscale::Upscaler) from a ×2 or
+    /// ×4 RGB super-resolution container.
+    #[cfg(feature = "upscale-core")]
+    pub fn into_upscaler(self) -> Result<crate::upscale::Upscaler, At<RestoreError>> {
+        if self.model.scale() == 1 {
+            return Err(model_err("super-resolution requires a x2 or x4 model"));
         }
-        Ok(Restorer::from_bundle(self.model, self.budget, self.policy))
+        if self.model.space() != ModelSpace::Rgb {
+            return Err(model_err(
+                "super-resolution currently supports RGB models only",
+            ));
+        }
+        Ok(crate::upscale::Upscaler::from_adopted(self.model))
     }
 }
 
@@ -275,7 +348,7 @@ impl RuntimePolicy {
         let slack = r.f32s::<6>()?;
         let min_gain = r.f32()?;
         let conservative_margin = r.f32()?;
-        if tile > 4096
+        if (tile != 0 && !(32..=4096).contains(&tile))
             || !(0.0..=100.0).contains(&deblock_max_quality)
             || guard.residual_clamp < 0.0
             || !(0.0..=1.0).contains(&guard.texture_alpha_min)
@@ -322,9 +395,7 @@ impl RuntimePolicy {
             }
             let schema = r.take(16)?;
             #[cfg(feature = "smart-jpeg-restoration")]
-            if schema
-                != zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes()
-            {
+            if schema != crate::decoded_router_features::canonical_schema_digest() {
                 return Err(model_err("unsupported decoded feature schema"));
             }
             #[cfg(not(feature = "smart-jpeg-restoration"))]
@@ -390,16 +461,17 @@ impl RuntimePolicy {
 
     #[cfg(feature = "jpeg-restoration-core")]
     pub fn projection(&self, probe: &JpegInfo) -> ProjectionConfig {
-        let relative = if probe.encoder.is_cjpegli() {
+        let enc = probe.encoder();
+        let relative = if enc.is_cjpegli() {
             self.slack[2]
-        } else if probe.encoder == EncoderFamily::Mozjpeg {
+        } else if enc == EncoderFamily::Mozjpeg {
             self.slack[1]
-        } else if probe.encoder.is_round_to_nearest() {
+        } else if enc.is_round_to_nearest() {
             self.slack[0]
         } else {
             self.slack[3]
         };
-        let absolute = if probe.encoder.is_cjpegli() {
+        let absolute = if enc.is_cjpegli() {
             self.slack[4]
         } else {
             self.slack[5]
@@ -533,7 +605,7 @@ mod tests {
     }
 
     fn canon4_bytes(mode: u8) -> Vec<u8> {
-        let weights = include_bytes!("../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw");
+        let weights = include_bytes!("../weights/dejpeg_rt24i_canon4_f16.raw");
         let mut meta = Vec::new();
         string(&mut meta, "dejpeg_rt24i_canon4");
         meta.extend([1, 0, 1]);
@@ -600,9 +672,7 @@ mod tests {
         }
         #[cfg(feature = "smart-jpeg-restoration")]
         if mode == 1 {
-            policy.extend_from_slice(
-                &zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes(),
-            );
+            policy.extend_from_slice(&crate::decoded_router_features::canonical_schema_digest());
             f64s(&mut policy, &candidate::MEAN);
             f64s(&mut policy, &candidate::SCALE);
             f64s(&mut policy, &candidate::GAIN);
@@ -633,7 +703,7 @@ mod tests {
             let bundle = ModelBundle::from_bytes(&bytes).expect("valid container");
             assert_eq!(bundle.name(), "dejpeg_rt24i_canon4");
             assert_eq!(bundle.budget(), Budget::Realtime);
-            assert_eq!(bundle.model().scale, 1);
+            assert_eq!(bundle.scale(), 1);
             #[cfg(feature = "jpeg-restoration-core")]
             {
                 let _restorer = bundle.into_restorer().expect("x1 restorer");
@@ -720,7 +790,7 @@ mod tests {
                 "XXH3-128 mismatch at len {n}"
             );
         }
-        let weights = include_bytes!("../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw");
+        let weights = include_bytes!("../weights/dejpeg_rt24i_canon4_f16.raw");
         assert_eq!(
             hex(zenhash::xxh3_128(weights).to_le_bytes()),
             "6843094c35d45810b20d42b4ee0c47ed"

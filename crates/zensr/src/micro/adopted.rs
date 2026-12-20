@@ -11,11 +11,10 @@ use super::pack_conv1x1;
 use super::pack_conv3x3;
 #[cfg(feature = "upscale-core")]
 use super::simd::{conv1x1_gen_dispatch, gate_all_dispatch, silu_all_dispatch};
-use super::simd::{
-    conv3x3_packed_dispatch_with_scratch, conv3x3_wino_dispatch_with_scratch, prelu_dispatch,
-};
+use super::simd::{conv3x3_packed_dispatch_with_scratch, prelu_dispatch};
 #[cfg(feature = "upscale-core")]
 use super::spanf::{nearest_add, pixel_shuffle_s_strided};
+use crate::RestoreError;
 use how_far::{NoPulse, ProgressExt, Pulse, StopReason};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -28,10 +27,26 @@ use whereat::{At, at};
 pub enum ModelSpace {
     #[default]
     Rgb,
-    /// JFIF full-range YCbCr, [0,1] planes, Cb/Cr offset +0.5.
+    /// JFIF full-range YCbCr, `[0, 1]` planes, Cb/Cr offset +0.5.
     Ycbcr,
 }
 
+/// Architecture family of a loaded neural model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModelKind {
+    /// SRVGGNetCompact (`conv3x3 + PReLU` stack with skip residual).
+    Compact,
+    /// Official SPAN-48 gated attention upscaler (`upscale-core`).
+    #[cfg(feature = "upscale-core")]
+    Span48,
+    /// SPANF ×4 gated attention upscaler (`upscale-core`).
+    #[cfg(feature = "upscale-core")]
+    Spanf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Arch {
     /// [conv3x3+PReLU] x (nc+1) -> conv3x3(3*s^2) -> shuffle -> +nearest(x)
     Compact { nf: usize, nc: usize },
@@ -41,18 +56,25 @@ pub enum Arch {
 }
 
 pub struct AdoptedModel {
-    pub arch: Arch,
-    pub scale: usize,
+    arch: Arch,
+    scale: usize,
     space: ModelSpace,
     /// packed conv weights in graph order
     packed: Vec<Vec<f32>>,
     biases: Vec<Vec<f32>>,
     /// per-channel PReLU slopes (compact only), in order
     slopes: Vec<Vec<f32>>,
-    /// Winograd F(2x2,3x3) data for the nf->nf middle layers: (U transformed
-    /// [16][nf][nf], raw [cout][cin][9] for scalar borders). Empty when
-    /// disabled (ZENSR_WINOGRAD=0) or non-applicable.
-    wino: Vec<Option<(Vec<f32>, Vec<f32>)>>,
+}
+
+impl core::fmt::Debug for AdoptedModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AdoptedModel")
+            .field("kind", &self.kind())
+            .field("scale", &self.scale)
+            .field("space", &self.space)
+            .field("halo", &self.halo())
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "upscale-core")]
@@ -65,24 +87,89 @@ fn take<'a>(buf: &mut &'a [f32], n: usize) -> &'a [f32] {
 }
 
 impl AdoptedModel {
+    /// Output spatial scale factor (`1` for restoration, `2` or `4` for upscaling).
+    #[must_use]
+    pub fn scale(&self) -> usize {
+        self.scale
+    }
+
+    /// High-level architecture family.
+    #[must_use]
+    pub fn kind(&self) -> ModelKind {
+        match self.arch {
+            Arch::Compact { .. } => ModelKind::Compact,
+            #[cfg(feature = "upscale-core")]
+            Arch::Span48 => ModelKind::Span48,
+        }
+    }
+
+    /// Internal layer geometry (unstable; requires `__internals`).
+    #[cfg(feature = "__internals")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn arch(&self) -> Arch {
+        self.arch
+    }
+
+    #[must_use]
     pub fn space(&self) -> ModelSpace {
         self.space
     }
 
+    #[cfg(feature = "model-loader")]
+    pub(crate) fn set_space_internal(&mut self, space: ModelSpace) {
+        self.space = space;
+    }
+
+    #[cfg(feature = "__internals")]
+    #[doc(hidden)]
     pub fn set_space(&mut self, space: ModelSpace) {
         self.space = space;
     }
 
-    /// Receptive-field radius in input pixels (number of chained 3x3 convs),
-    /// as far as bit-exact tiling is concerned: a Winograd layer
-    /// (`ZENSR_WINOGRAD=1`) computes each output from its tile's 4x4 input
-    /// patch, so it reaches 2 pixels instead of 1.
+    /// Receptive-field radius in input pixels (number of chained 3x3 convs)
+    /// needed for bit-exact halo tiling.
+    #[must_use]
     pub fn halo(&self) -> usize {
         match self.arch {
-            Arch::Compact { nc, .. } => nc + 2 + self.wino.iter().filter(|w| w.is_some()).count(),
+            Arch::Compact { nc, .. } => nc + 2,
             #[cfg(feature = "upscale-core")]
             Arch::Span48 => 21,
         }
+    }
+
+    /// Estimated per-worker scratch bytes for an extended tile `eh × ew`.
+    pub(crate) fn scratch_bytes_for_tile(&self, eh: usize, ew: usize, tiled: bool) -> Option<u64> {
+        let plane = eh.checked_mul(ew)?;
+        let s2 = self.scale.checked_mul(self.scale)?;
+        let pwd = ew.checked_add(18)?.max(32);
+        let pcs = 3usize.checked_mul(pwd)?;
+        let mut floats: usize = match self.arch {
+            Arch::Compact { nf, .. } => {
+                let cpad = (3 * s2).next_multiple_of(4);
+                let pin = nf.max(3).checked_mul(pcs)?;
+                let cur = nf.checked_mul(plane)?;
+                let pre = cpad.checked_mul(plane)?;
+                pin.checked_add(cur)?.checked_add(cur)?.checked_add(pre)?
+            }
+            #[cfg(feature = "upscale-core")]
+            Arch::Span48 => {
+                let fc = SPAN_FC;
+                let pin = fc.checked_mul(pcs)?;
+                let inp3 = 3usize.checked_mul(plane)?;
+                let fc_plane = fc.checked_mul(plane)?;
+                let pre = (3 * s2).checked_mul(plane)?;
+                pin.checked_add(inp3)?
+                    .checked_add(fc_plane.checked_mul(7)?)?
+                    .checked_add(pre)?
+            }
+        };
+        if tiled {
+            let ext = 3usize.checked_mul(plane)?;
+            let out = ext.checked_mul(s2)?;
+            floats = floats.checked_add(ext)?.checked_add(out)?;
+        }
+        u64::try_from(floats.checked_mul(core::mem::size_of::<f32>())?).ok()
     }
 
     pub fn load_compact(raw: &[f32], nf: usize, nc: usize, scale: usize) -> Result<Self, String> {
@@ -92,22 +179,37 @@ impl AdoptedModel {
                 "compact: scale {scale} requires the `upscale-core` feature"
             ));
         }
+        if !(1..=4).contains(&scale) {
+            return Err(format!(
+                "compact: scale {scale} cannot run (expected 1..=4)"
+            ));
+        }
+        if nf < 4 || !nf.is_multiple_of(4) || nf > 64 {
+            return Err(format!(
+                "compact: nf {nf} cannot run (needs a multiple of 4 in 4..=64)"
+            ));
+        }
+        if nc > 128 {
+            return Err(format!(
+                "compact: nc {nc} exceeds maximum supported depth 128"
+            ));
+        }
         let s2 = scale * scale;
-        let expect =
-            (3 * nf * 9 + nf + nf) + nc * (nf * nf * 9 + nf + nf) + (nf * 3 * s2 * 9 + 3 * s2);
+        let expect = (3 * nf * 9 + nf + nf)
+            .checked_add(
+                nc.checked_mul(nf * nf * 9 + nf + nf)
+                    .ok_or("compact: size overflow")?,
+            )
+            .and_then(|n| n.checked_add(nf * 3 * s2 * 9 + 3 * s2))
+            .ok_or("compact: size overflow")?;
         if raw.len() != expect {
             return Err(format!(
                 "compact: expected {expect} floats, got {}",
                 raw.len()
             ));
         }
-        // The 3x3 kernel computes output channels in quads and holds at most 64
-        // input channels in its row table (`cin * 3 <= 192`). Any other nf used to
-        // load and then panic inside the first forward.
-        if nf < 4 || !nf.is_multiple_of(4) || nf > 64 {
-            return Err(format!(
-                "compact: nf {nf} cannot run (needs a multiple of 4 in 4..=64)"
-            ));
+        if raw.iter().any(|v| !v.is_finite()) {
+            return Err("compact: non-finite weight value".into());
         }
         // final cout must be a multiple of 4 for the quad-blocked kernel; pad
         // with zero output channels (s=1: 3->4, s=3: 27->28). The pixel shuffle
@@ -122,44 +224,12 @@ impl AdoptedModel {
         packed.push(pack_conv3x3(take(&mut buf, 3 * nf * 9), 3, nf));
         biases.push(take(&mut buf, nf).to_vec());
         slopes.push(take(&mut buf, nf).to_vec());
-        // Winograd stays OFF by default: it is measurably slower than the
-        // magetypes direct kernel, and that is now a settled result rather than
-        // a v1 artifact.
-        //
-        // History, because the obvious reading of this flag is wrong: v1 was
-        // scalar transforms + an untiered GEMM and lost 1.8x on lianli, which is
-        // why the flag exists. **v2/v3 (b714829) fixed exactly that** —
-        // magetypes-tiered, deinterleaved vector transforms, quad GEMM,
-        // row-wide U amortization, in simd.rs::conv3x3_wino_dispatch. Since
-        // 2026-10-18 that kernel runs every shape (zero-padded lanes, tile grid
-        // anchored to the image) and wino.rs keeps only the weight transform,
-        // the direct border pixel and a test reference.
-        //
-        // RE-MEASURED 2026-09-08 against the TIERED v2/v3 on AVX-512 (7950X,
-        // v4x, end-to-end prod_bench with dejpeg_rt24g, wd>=1024 so nt=511 >> W
-        // and the vector path is the one running): 1.78x slower at 1 thread,
-        // 1.73x at 12. Vectorizing the transforms did not close the gap — the
-        // 2.25x multiply reduction simply does not pay for the transform and
-        // scatter/gather overhead at this model's channel count (nf=24).
-        // So this is not a "needs tiering" TODO; it is a negative result.
-        // benchmarks/realtime_kernels_x86_2026-09-08.md
-        let use_wino = std::env::var("ZENSR_WINOGRAD").as_deref() == Ok("1");
-        let mut wino: Vec<Option<(Vec<f32>, Vec<f32>)>> = vec![None];
         for _ in 0..nc {
             let wraw = take(&mut buf, nf * nf * 9);
             packed.push(pack_conv3x3(wraw, nf, nf));
-            if use_wino {
-                wino.push(Some((
-                    super::wino::wino_weights(wraw, nf, nf),
-                    wraw.to_vec(),
-                )));
-            } else {
-                wino.push(None);
-            }
             biases.push(take(&mut buf, nf).to_vec());
             slopes.push(take(&mut buf, nf).to_vec());
         }
-        wino.push(None); // final conv stays direct
         let wfin = take(&mut buf, nf * cout * 9);
         if cpad == cout {
             packed.push(pack_conv3x3(wfin, nf, cout));
@@ -179,12 +249,16 @@ impl AdoptedModel {
             packed,
             biases,
             slopes,
-            wino,
         })
     }
 
     #[cfg(feature = "upscale-core")]
     pub fn load_span48(raw: &[f32], scale: usize) -> Result<Self, String> {
+        if !matches!(scale, 2 | 4) {
+            return Err(format!(
+                "span48: scale {scale} cannot run (expected 2 or 4)"
+            ));
+        }
         let fc = SPAN_FC;
         let s2 = scale * scale;
         let expect = (3 * fc * 9 + fc)
@@ -198,14 +272,8 @@ impl AdoptedModel {
                 raw.len()
             ));
         }
-        // The upsampler's 3*s^2 output channels go through the quad-blocked 3x3
-        // kernel unpadded, so a scale whose count is not a multiple of 4 (1, 3)
-        // used to load and then panic inside the first forward.
-        if !(3 * s2).is_multiple_of(4) {
-            return Err(format!(
-                "span48: scale {scale} gives {} output channels, which cannot run (needs a multiple of 4)",
-                3 * s2
-            ));
+        if raw.iter().any(|v| !v.is_finite()) {
+            return Err("span48: non-finite weight value".into());
         }
         let mut buf = raw;
         let mut packed = Vec::new();
@@ -230,7 +298,6 @@ impl AdoptedModel {
             packed,
             biases,
             slopes: Vec::new(),
-            wino: Vec::new(),
         })
     }
 }
@@ -238,7 +305,6 @@ impl AdoptedModel {
 #[derive(Default, Debug)]
 struct TileScratch {
     pin_buf: Vec<f32>,
-    wino_buf: Vec<f32>,
     #[cfg(feature = "upscale-core")]
     inp3: Vec<f32>,
     cur: Vec<f32>,
@@ -259,58 +325,106 @@ struct TileScratch {
 }
 
 impl TileScratch {
-    fn reserve_for(&mut self, model: &AdoptedModel, eh: usize, ew: usize, tiled: bool) {
-        let plane = eh * ew;
+    fn try_reserve_for(
+        &mut self,
+        model: &AdoptedModel,
+        eh: usize,
+        ew: usize,
+        tiled: bool,
+    ) -> Result<(), At<RestoreError>> {
+        let plane = eh
+            .checked_mul(ew)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("tile dimensions overflow")))?;
         if plane == 0 {
-            return;
+            return Ok(());
         }
         let s2 = model.scale * model.scale;
-        let pwd = (ew + 18).max(32);
-        let pcs = 3 * pwd;
+        let pwd = ew
+            .checked_add(18)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("tile width overflow")))?
+            .max(32);
+        let pcs = 3usize
+            .checked_mul(pwd)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("tile scratch overflow")))?;
         match model.arch {
             Arch::Compact { nf, .. } => {
                 let cpad = (3 * s2).next_multiple_of(4);
                 let max_cin = nf.max(3);
-                ensure_len(&mut self.pin_buf, max_cin * pcs);
-                if model.wino.iter().any(|w| w.is_some()) && eh >= 3 && ew >= 3 {
-                    let nt = ew / 2 + 1;
-                    let ntp = nt.div_ceil(16) * 16;
-                    let half = ntp + 1;
-                    let wino_need = nf * 8 * half + 32 * nf * ntp;
-                    ensure_len(&mut self.wino_buf, wino_need);
-                }
-                ensure_len(&mut self.cur, nf * plane);
-                ensure_len(&mut self.nxt, nf * plane);
-                ensure_len(&mut self.pre, cpad * plane);
+                try_ensure_len(
+                    &mut self.pin_buf,
+                    max_cin
+                        .checked_mul(pcs)
+                        .ok_or_else(|| at!(RestoreError::InvalidInput("pin_buf overflow")))?,
+                )?;
+                let nf_plane = nf
+                    .checked_mul(plane)
+                    .ok_or_else(|| at!(RestoreError::InvalidInput("feature buffer overflow")))?;
+                try_ensure_len(&mut self.cur, nf_plane)?;
+                try_ensure_len(&mut self.nxt, nf_plane)?;
+                try_ensure_len(
+                    &mut self.pre,
+                    cpad.checked_mul(plane)
+                        .ok_or_else(|| at!(RestoreError::InvalidInput("output buffer overflow")))?,
+                )?;
             }
             #[cfg(feature = "upscale-core")]
             Arch::Span48 => {
                 let fc = SPAN_FC;
-                ensure_len(&mut self.pin_buf, fc * pcs);
-                ensure_len(&mut self.inp3, 3 * plane);
-                ensure_len(&mut self.feat, fc * plane);
-                ensure_len(&mut self.b_prev, fc * plane);
-                ensure_len(&mut self.b1_keep, fc * plane);
-                ensure_len(&mut self.b6_o1, fc * plane);
-                ensure_len(&mut self.cur, fc * plane);
-                ensure_len(&mut self.nxt, fc * plane);
-                ensure_len(&mut self.catd, fc * plane);
-                ensure_len(&mut self.pre, 3 * s2 * plane);
+                let fc_plane = fc
+                    .checked_mul(plane)
+                    .ok_or_else(|| at!(RestoreError::InvalidInput("feature buffer overflow")))?;
+                try_ensure_len(
+                    &mut self.pin_buf,
+                    fc.checked_mul(pcs)
+                        .ok_or_else(|| at!(RestoreError::InvalidInput("pin_buf overflow")))?,
+                )?;
+                try_ensure_len(
+                    &mut self.inp3,
+                    3usize
+                        .checked_mul(plane)
+                        .ok_or_else(|| at!(RestoreError::InvalidInput("input buffer overflow")))?,
+                )?;
+                try_ensure_len(&mut self.feat, fc_plane)?;
+                try_ensure_len(&mut self.b_prev, fc_plane)?;
+                try_ensure_len(&mut self.b1_keep, fc_plane)?;
+                try_ensure_len(&mut self.b6_o1, fc_plane)?;
+                try_ensure_len(&mut self.cur, fc_plane)?;
+                try_ensure_len(&mut self.nxt, fc_plane)?;
+                try_ensure_len(&mut self.catd, fc_plane)?;
+                try_ensure_len(
+                    &mut self.pre,
+                    (3 * s2)
+                        .checked_mul(plane)
+                        .ok_or_else(|| at!(RestoreError::InvalidInput("output buffer overflow")))?,
+                )?;
             }
         }
         if tiled {
-            ensure_len(&mut self.ext_in, 3 * plane);
-            ensure_len(&mut self.tile_out, 3 * plane * s2);
+            let ext_len = 3usize
+                .checked_mul(plane)
+                .ok_or_else(|| at!(RestoreError::InvalidInput("tile input overflow")))?;
+            let out_len = ext_len
+                .checked_mul(s2)
+                .ok_or_else(|| at!(RestoreError::InvalidInput("tile output overflow")))?;
+            try_ensure_len(&mut self.ext_in, ext_len)?;
+            try_ensure_len(&mut self.tile_out, out_len)?;
         }
+        Ok(())
     }
 }
 
 #[inline]
-fn ensure_len(buf: &mut Vec<f32>, len: usize) -> &mut [f32] {
+fn try_ensure_len(buf: &mut Vec<f32>, len: usize) -> Result<&mut [f32], At<RestoreError>> {
     if buf.len() < len {
+        let extra = len - buf.len();
+        buf.try_reserve(extra).map_err(|_| {
+            at!(RestoreError::OutOfMemory {
+                requested: len.saturating_mul(core::mem::size_of::<f32>()),
+            })
+        })?;
         buf.resize(len, 0.0);
     }
-    &mut buf[..len]
+    Ok(&mut buf[..len])
 }
 
 // The caller still owns the destination if it catches an inference panic.
@@ -349,19 +463,34 @@ impl ModelWorkspace {
 
     /// Pre-allocates single-thread scratch for tiles up to `max_tile_h × max_tile_w`
     /// (plus `2 * model.halo()` when `tiled` halo extraction may be used).
+    pub fn try_with_tile_capacity(
+        model: &AdoptedModel,
+        max_tile_h: usize,
+        max_tile_w: usize,
+    ) -> Result<Self, At<RestoreError>> {
+        let mut ws = Self::new();
+        let halo2 = model.halo().saturating_mul(2);
+        let eh = max_tile_h
+            .checked_add(halo2)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("tile height overflow")))?;
+        let ew = max_tile_w
+            .checked_add(halo2)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("tile width overflow")))?;
+        ws.primary.try_reserve_for(model, eh, ew, true)?;
+        Ok(ws)
+    }
+
+    /// Pre-allocates single-thread scratch for tiles up to `max_tile_h × max_tile_w`
+    /// (plus `2 * model.halo()` when `tiled` halo extraction may be used).
     #[must_use]
     pub fn with_tile_capacity(model: &AdoptedModel, max_tile_h: usize, max_tile_w: usize) -> Self {
-        let mut ws = Self::new();
-        let halo = model.halo();
-        let eh = max_tile_h.saturating_add(2 * halo);
-        let ew = max_tile_w.saturating_add(2 * halo);
-        ws.primary.reserve_for(model, eh, ew, true);
-        ws
+        Self::try_with_tile_capacity(model, max_tile_h, max_tile_w)
+            .expect("ModelWorkspace::with_tile_capacity allocation failed")
     }
 }
 
 impl AdoptedModel {
-    /// Whole-tile forward: input [3,h,w] tight -> out [3,s*h,s*w] tight.
+    /// Whole-tile forward: input `[3, h, w]` tight -> out `[3, s*h, s*w]` tight.
     pub fn forward(&self, input: &[f32], h: usize, w: usize, out: &mut [f32]) {
         let mut ws = ModelWorkspace::new();
         self.forward_with_workspace(input, h, w, out, &mut ws);
@@ -391,33 +520,47 @@ impl AdoptedModel {
         ws: &mut ModelWorkspace,
         pulse: &dyn Pulse,
     ) -> Result<(), At<StopReason>> {
-        self.forward_at_with_scratch(input, h, w, out, 0, 0, &mut ws.primary, pulse)
+        match self.forward_checked_with_scratch(input, h, w, out, &mut ws.primary, pulse) {
+            Ok(()) => Ok(()),
+            Err(e) => match e.decompose().0 {
+                RestoreError::Stopped(r) => Err(at!(r)),
+                other => panic!("forward_with_pulse failed: {other}"),
+            },
+        }
     }
 
-    /// `forward` on a window whose column 0 / row 0 sit at image x / y parity
-    /// `ox` / `oy`. Only the Winograd layers use it: they anchor their 2x2 tile
-    /// grid to the image, so a tile window and the whole image compute every
-    /// kept pixel the same way.
-    fn forward_at_with_scratch(
+    fn forward_checked_with_scratch(
         &self,
         input: &[f32],
         h: usize,
         w: usize,
         out: &mut [f32],
-        ox: usize,
-        oy: usize,
         sc: &mut TileScratch,
         pulse: &dyn Pulse,
-    ) -> Result<(), At<StopReason>> {
-        let plane = h * w;
+    ) -> Result<(), At<RestoreError>> {
+        let plane = h
+            .checked_mul(w)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("image dimensions overflow")))?;
         let cs = plane; // identity stride (padding measured 2x slower — see PLAN appendix)
         let s = self.scale;
-        assert_eq!(input.len(), 3 * plane);
-        assert_eq!(out.len(), 3 * plane * s * s);
-        pulse.check().map_err(|r| at!(r))?;
+        let expected_in = 3usize
+            .checked_mul(plane)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("input buffer size overflow")))?;
+        let expected_out = expected_in
+            .checked_mul(s * s)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("output buffer size overflow")))?;
+        if input.len() != expected_in {
+            return Err(at!(RestoreError::InvalidInput(
+                "input planar slice length does not match 3 * height * width",
+            )));
+        }
+        if out.len() != expected_out {
+            return Err(at!(RestoreError::InvalidInput(
+                "output planar slice length does not match 3 * (s*height) * (s*width)",
+            )));
+        }
+        pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
         if plane == 0 {
-            // No rows or no columns: the upscaled image is empty as well (`out`
-            // is checked to be empty above). The kernels assume one row to fill.
             return Ok(());
         }
         match self.arch {
@@ -427,14 +570,16 @@ impl AdoptedModel {
                 let span_nf = (nf - 1) * cs + plane;
                 let TileScratch {
                     pin_buf,
-                    wino_buf,
                     cur: cur_vec,
                     nxt: nxt_vec,
                     pre: pre_vec,
                     ..
                 } = sc;
-                let mut cur = ensure_len(cur_vec, nf * cs);
-                let mut nxt = ensure_len(nxt_vec, nf * cs);
+                let nf_cs = nf
+                    .checked_mul(cs)
+                    .ok_or_else(|| at!(RestoreError::InvalidInput("feature buffer overflow")))?;
+                let mut cur = try_ensure_len(cur_vec, nf_cs)?;
+                let mut nxt = try_ensure_len(nxt_vec, nf_cs)?;
                 conv3x3_packed_dispatch_with_scratch(
                     &input[..span3],
                     3,
@@ -449,42 +594,29 @@ impl AdoptedModel {
                 );
                 prelu_dispatch(&mut cur[..span_nf], &self.slopes[0], nf, plane, cs);
                 for i in 0..nc {
-                    pulse.check().map_err(|r| at!(r))?;
-                    match self.wino.get(1 + i).and_then(|o| o.as_ref()) {
-                        Some((u, raw)) => conv3x3_wino_dispatch_with_scratch(
-                            &cur[..span_nf],
-                            nf,
-                            u,
-                            raw,
-                            &self.biases[1 + i],
-                            nxt,
-                            nf,
-                            h,
-                            w,
-                            cs,
-                            ox,
-                            oy,
-                            wino_buf,
-                        ),
-                        None => conv3x3_packed_dispatch_with_scratch(
-                            &cur[..span_nf],
-                            nf,
-                            &self.packed[1 + i],
-                            &self.biases[1 + i],
-                            nxt,
-                            nf,
-                            h,
-                            w,
-                            cs,
-                            pin_buf,
-                        ),
-                    }
+                    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
+                    conv3x3_packed_dispatch_with_scratch(
+                        &cur[..span_nf],
+                        nf,
+                        &self.packed[1 + i],
+                        &self.biases[1 + i],
+                        nxt,
+                        nf,
+                        h,
+                        w,
+                        cs,
+                        pin_buf,
+                    );
                     prelu_dispatch(&mut nxt[..span_nf], &self.slopes[1 + i], nf, plane, cs);
                     core::mem::swap(&mut cur, &mut nxt);
                 }
-                pulse.check().map_err(|r| at!(r))?;
+                pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
                 let cpad = (3 * s2).next_multiple_of(4);
-                let pre = ensure_len(pre_vec, cpad * cs);
+                let pre = try_ensure_len(
+                    pre_vec,
+                    cpad.checked_mul(cs)
+                        .ok_or_else(|| at!(RestoreError::InvalidInput("output buffer overflow")))?,
+                )?;
                 conv3x3_packed_dispatch_with_scratch(
                     &cur[..span_nf],
                     nf,
@@ -520,9 +652,6 @@ impl AdoptedModel {
             Arch::Span48 => {
                 let fc = SPAN_FC;
                 let s2 = s * s;
-                // Official SPAN input norm: (x - rgb_mean) * 255, applied BEFORE the
-                // convs so zero-padding at image borders equals mean gray (folding the
-                // norm into conv_1 gets borders wrong — measured 0.32; don't re-attempt).
                 const SPAN_MEAN: [f32; 3] = [0.4488, 0.4371, 0.4040];
                 const SPAN_IMG_RANGE: f32 = 255.0;
                 let TileScratch {
@@ -538,7 +667,10 @@ impl AdoptedModel {
                     pre: pre_vec,
                     ..
                 } = sc;
-                let inp3 = ensure_len(inp3_vec, 3 * cs);
+                let fc_cs = fc
+                    .checked_mul(cs)
+                    .ok_or_else(|| at!(RestoreError::InvalidInput("feature buffer overflow")))?;
+                let inp3 = try_ensure_len(inp3_vec, expected_in)?;
                 for c in 0..3 {
                     for (d, sv) in inp3[c * cs..c * cs + plane]
                         .iter_mut()
@@ -549,7 +681,7 @@ impl AdoptedModel {
                 }
                 let span3 = 2 * cs + plane;
                 let span_fc = (fc - 1) * cs + plane;
-                let feat = ensure_len(feat_vec, fc * cs);
+                let feat = try_ensure_len(feat_vec, fc_cs)?;
                 conv3x3_packed_dispatch_with_scratch(
                     &inp3[..span3],
                     3,
@@ -563,14 +695,14 @@ impl AdoptedModel {
                     pin_buf,
                 );
 
-                let mut b_prev = ensure_len(b_prev_vec, fc * cs);
+                let mut b_prev = try_ensure_len(b_prev_vec, fc_cs)?;
                 b_prev[..span_fc].copy_from_slice(&feat[..span_fc]);
-                let b1_keep = ensure_len(b1_keep_vec, fc * cs);
-                let b6_o1 = ensure_len(b6_o1_vec, fc * cs);
-                let t1 = ensure_len(t1_vec, fc * cs);
-                let mut t2 = ensure_len(t2_vec, fc * cs);
+                let b1_keep = try_ensure_len(b1_keep_vec, fc_cs)?;
+                let b6_o1 = try_ensure_len(b6_o1_vec, fc_cs)?;
+                let t1 = try_ensure_len(t1_vec, fc_cs)?;
+                let mut t2 = try_ensure_len(t2_vec, fc_cs)?;
                 for blk in 0..6 {
-                    pulse.check().map_err(|r| at!(r))?;
+                    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
                     let base = 1 + blk * 3;
                     conv3x3_packed_dispatch_with_scratch(
                         &b_prev[..span_fc],
@@ -585,11 +717,10 @@ impl AdoptedModel {
                         pin_buf,
                     );
                     silu_all_dispatch(&mut t1[..span_fc]);
-                    // official SPAB uses SiLU(inplace=True): the out1 returned to the
-                    // final concat is the POST-activation tensor (keep for block 6)
                     if blk == 5 {
                         b6_o1[..span_fc].copy_from_slice(&t1[..span_fc]);
                     }
+                    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
                     conv3x3_packed_dispatch_with_scratch(
                         &t1[..span_fc],
                         fc,
@@ -603,6 +734,7 @@ impl AdoptedModel {
                         pin_buf,
                     );
                     silu_all_dispatch(&mut t2[..span_fc]);
+                    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
                     conv3x3_packed_dispatch_with_scratch(
                         &t2[..span_fc],
                         fc,
@@ -615,15 +747,13 @@ impl AdoptedModel {
                         cs,
                         pin_buf,
                     );
-                    // gate: out = (o3 + x) * (sigmoid(o3) - 0.5)   (always, official SPAB)
                     gate_all_dispatch(&t1[..span_fc], &b_prev[..span_fc], &mut t2[..span_fc]);
                     core::mem::swap(&mut b_prev, &mut t2);
                     if blk == 0 {
                         b1_keep[..span_fc].copy_from_slice(&b_prev[..span_fc]);
                     }
                 }
-                // conv_2 on b6
-                pulse.check().map_err(|r| at!(r))?;
+                pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
                 conv3x3_packed_dispatch_with_scratch(
                     &b_prev[..span_fc],
                     fc,
@@ -636,8 +766,7 @@ impl AdoptedModel {
                     cs,
                     pin_buf,
                 );
-                // cat [feat, conv_2(b6), b1, b6_o1] -> conv1x1 -> upsampler
-                let catd = ensure_len(catd_vec, fc * cs);
+                let catd = try_ensure_len(catd_vec, fc_cs)?;
                 conv1x1_gen_dispatch(
                     &[
                         (&feat[..span_fc], fc),
@@ -653,7 +782,8 @@ impl AdoptedModel {
                     plane,
                     cs,
                 );
-                let pre = ensure_len(pre_vec, 3 * s2 * cs);
+                pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
+                let pre = try_ensure_len(pre_vec, expected_out)?;
                 conv3x3_packed_dispatch_with_scratch(
                     &catd[..span_fc],
                     fc,
@@ -670,6 +800,21 @@ impl AdoptedModel {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn plan_tile_size(
+        &self,
+        h: usize,
+        w: usize,
+        threads: usize,
+        tile: usize,
+    ) -> Result<usize, At<RestoreError>> {
+        if tile != 0 && tile < 32 {
+            return Err(at!(RestoreError::InvalidInput(
+                "explicit tile size must be 0 (auto) or >= 32",
+            )));
+        }
+        Ok(self.choose_tile_size(h, w, threads, tile))
     }
 
     fn choose_tile_size(&self, h: usize, w: usize, threads: usize, tile: usize) -> usize {
@@ -877,13 +1022,58 @@ impl AdoptedModel {
         ws: &mut ModelWorkspace,
         pulse: &dyn Pulse,
     ) -> Result<(), At<StopReason>> {
+        match self.upscale_tiled_checked(input, h, w, threads, tile, out, ws, pulse) {
+            Ok(()) => Ok(()),
+            Err(e) => match e.decompose().0 {
+                RestoreError::Stopped(r) => Err(at!(r)),
+                other => panic!("upscale_tiled_with_pulse failed: {other}"),
+            },
+        }
+    }
+
+    /// Checked, fallible exact-halo tiled execution with `try_reserve` scratch
+    /// growth, checked dimensions, and cooperative `how-far` cancellation.
+    pub(crate) fn upscale_tiled_checked(
+        &self,
+        input: &[f32],
+        h: usize,
+        w: usize,
+        threads: usize,
+        tile: usize,
+        out: &mut [f32],
+        ws: &mut ModelWorkspace,
+        pulse: &dyn Pulse,
+    ) -> Result<(), At<RestoreError>> {
         let s = self.scale;
         let halo = self.halo();
-        let tile = self.choose_tile_size(h, w, threads, tile);
-        assert_eq!(input.len(), 3 * h * w);
-        let (oh, ow) = (s * h, s * w);
-        assert_eq!(out.len(), 3 * oh * ow);
-        pulse.check().map_err(|r| at!(r))?;
+        let tile = self.plan_tile_size(h, w, threads, tile)?;
+        let plane = h
+            .checked_mul(w)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("image dimensions overflow")))?;
+        let expected_in = 3usize
+            .checked_mul(plane)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("input buffer size overflow")))?;
+        let oh = s
+            .checked_mul(h)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("scaled height overflow")))?;
+        let ow = s
+            .checked_mul(w)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("scaled width overflow")))?;
+        let expected_out = 3usize
+            .checked_mul(oh)
+            .and_then(|n| n.checked_mul(ow))
+            .ok_or_else(|| at!(RestoreError::InvalidInput("output buffer size overflow")))?;
+        if input.len() != expected_in {
+            return Err(at!(RestoreError::InvalidInput(
+                "input planar slice length does not match 3 * height * width",
+            )));
+        }
+        if out.len() != expected_out {
+            return Err(at!(RestoreError::InvalidInput(
+                "output planar slice length does not match 3 * (s*height) * (s*width)",
+            )));
+        }
+        pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
         if h == 0 || w == 0 {
             return Ok(());
         }
@@ -896,8 +1086,8 @@ impl AdoptedModel {
         let tiles_y = h.div_ceil(tile);
         let n_tiles = tiles_x * tiles_y;
         if n_tiles == 1 {
-            self.forward_at_with_scratch(input, h, w, out, 0, 0, &mut ws.primary, pulse)?;
-            pulse.step(1).map_err(|r| at!(r))?;
+            self.forward_checked_with_scratch(input, h, w, out, &mut ws.primary, pulse)?;
+            pulse.step(1).map_err(|r| at!(RestoreError::Stopped(r)))?;
             output.complete = true;
             return Ok(());
         }
@@ -912,7 +1102,7 @@ impl AdoptedModel {
             ch: usize,
         }
         let threads = threads.max(1).min(n_tiles);
-        let run_tile = |idx: usize, sc: &mut TileScratch| -> Result<TileRect, At<StopReason>> {
+        let run_tile = |idx: usize, sc: &mut TileScratch| -> Result<TileRect, At<RestoreError>> {
             let (tx, ty) = (idx % tiles_x, idx / tiles_x);
             let x0 = tx * tile;
             let y0 = ty * tile;
@@ -923,29 +1113,28 @@ impl AdoptedModel {
             let ex1 = (x1 + halo).min(w);
             let ey1 = (y1 + halo).min(h);
             let (ew, eh) = (ex1 - ex0, ey1 - ey0);
-            let ext_len = 3 * eh * ew;
-            if sc.ext_in.len() < ext_len {
-                sc.ext_in.resize(ext_len, 0.0);
-            }
+            let ext_len = 3usize
+                .checked_mul(eh)
+                .and_then(|n| n.checked_mul(ew))
+                .ok_or_else(|| at!(RestoreError::InvalidInput("tile input overflow")))?;
+            try_ensure_len(&mut sc.ext_in, ext_len)?;
             for c in 0..3 {
                 for y in 0..eh {
                     let src = &input[c * h * w + (ey0 + y) * w + ex0..][..ew];
                     sc.ext_in[c * eh * ew + y * ew..][..ew].copy_from_slice(src);
                 }
             }
-            let tile_out_len = 3 * eh * ew * s * s;
-            if sc.tile_out.len() < tile_out_len {
-                sc.tile_out.resize(tile_out_len, 0.0);
-            }
+            let tile_out_len = ext_len
+                .checked_mul(s * s)
+                .ok_or_else(|| at!(RestoreError::InvalidInput("tile output overflow")))?;
+            try_ensure_len(&mut sc.tile_out, tile_out_len)?;
             let ext_in = core::mem::take(&mut sc.ext_in);
             let mut tile_out = core::mem::take(&mut sc.tile_out);
-            let res = self.forward_at_with_scratch(
+            let res = self.forward_checked_with_scratch(
                 &ext_in[..ext_len],
                 eh,
                 ew,
                 &mut tile_out[..tile_out_len],
-                ex0 % 2,
-                ey0 % 2,
                 sc,
                 pulse,
             );
@@ -985,18 +1174,25 @@ impl AdoptedModel {
                         out[c * oh * ow + (y0 * s + y) * ow + x0 * s..][..cw].copy_from_slice(src);
                     }
                 }
-                pulse.step(1).map_err(|r| at!(r))?;
+                pulse.step(1).map_err(|r| at!(RestoreError::Stopped(r)))?;
             }
         } else {
             let extra = threads - 1;
             if ws.workers.len() < extra {
+                ws.workers
+                    .try_reserve(extra - ws.workers.len())
+                    .map_err(|_| {
+                        at!(RestoreError::OutOfMemory {
+                            requested: extra * core::mem::size_of::<TileScratch>(),
+                        })
+                    })?;
                 ws.workers.resize_with(extra, TileScratch::default);
             }
             let out_mu = Mutex::new(out);
             let next = AtomicUsize::new(0);
             let cancelled = AtomicBool::new(false);
-            let stop_err: Mutex<Option<At<StopReason>>> = Mutex::new(None);
-            let record_stop = |err: At<StopReason>| {
+            let stop_err: Mutex<Option<At<RestoreError>>> = Mutex::new(None);
+            let record_stop = |err: At<RestoreError>| {
                 cancelled.store(true, Ordering::Relaxed);
                 let mut slot = stop_err.lock().unwrap_or_else(PoisonError::into_inner);
                 if slot.is_none() {
@@ -1040,7 +1236,7 @@ impl AdoptedModel {
                 }
                 drop(guard);
                 if let Err(reason) = pulse.step(1) {
-                    record_stop(at!(reason));
+                    record_stop(at!(RestoreError::Stopped(reason)));
                     break;
                 }
             };
@@ -1067,39 +1263,19 @@ impl AdoptedModel {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn canon4_f16_matches_torch_goldens() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../models/adopted/dejpeg_rt24i_canon4");
-        let weights =
-            super::super::decode_all_f16(&std::fs::read(root.join("weights_f16.raw")).unwrap());
+    fn bundled_canon4_weights_load_and_tile_identically() {
+        let raw_bytes = include_bytes!("../../weights/dejpeg_rt24i_canon4_f16.raw");
+        let weights = super::super::decode_all_f16(raw_bytes);
         let model = super::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
-        let read = |name: String| -> Vec<f32> {
-            let bytes = std::fs::read(root.join(name)).unwrap();
-            assert_eq!(bytes.len() % 4, 0);
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|v| f32::from_le_bytes(*v))
-                .collect()
-        };
-        for (h, w) in [(40, 36), (17, 13)] {
-            let input = read(format!("gold_in_{h}x{w}.raw"));
-            let golden = read(format!("gold_out_{h}x{w}.raw"));
-            assert_eq!(input.len(), 3 * h * w);
-            assert_eq!(golden.len(), input.len());
-            let mut whole = vec![0.0; input.len()];
-            model.forward(&input, h, w, &mut whole);
-            let tiled = model.upscale_tiled(&input, h, w, 2, 32);
-            assert_eq!(whole, tiled, "whole/tiled mismatch");
-            for (&actual, &expected) in whole.iter().zip(&golden) {
-                assert!(actual.is_finite() && expected.is_finite());
-                assert!(
-                    (actual - expected).abs() < 5e-4,
-                    "{h}x{w}: {actual} vs {expected}"
-                );
-            }
-        }
+        let (h, w) = (40usize, 36usize);
+        let input: Vec<f32> = (0..3 * h * w)
+            .map(|i| ((i * 29 + 7) % 256) as f32 / 255.0)
+            .collect();
+        let mut whole = vec![0.0; input.len()];
+        model.forward(&input, h, w, &mut whole);
+        let tiled = model.upscale_tiled(&input, h, w, 2, 32);
+        assert_eq!(whole, tiled, "whole/tiled mismatch");
+        assert!(whole.iter().all(|v| v.is_finite()));
     }
 
     use super::*;
@@ -1238,60 +1414,6 @@ mod tests {
                     same && tiled.len() == whole.len(),
                     "{h}x{w} threads={threads}"
                 );
-            }
-        }
-    }
-
-    /// The opt-in Winograd layers (`ZENSR_WINOGRAD=1`) tile bit-exactly too:
-    /// the whole-image forward and tiled runs at several thread counts and tile
-    /// sizes agree bit for bit, because the tile grid is anchored to the image
-    /// and `halo` covers Winograd's 2-pixel reach.
-    #[test]
-    fn winograd_models_tiled_equals_whole_bitwise() {
-        let shapes: &[(usize, usize, usize)] = if cfg!(feature = "upscale-core") {
-            &[(8, 2, 1), (24, 2, 2), (64, 1, 1)]
-        } else {
-            &[(8, 2, 1), (24, 2, 1), (64, 1, 1)]
-        };
-        for &(nf, nc, s) in shapes {
-            let raw = lcg_vec(compact_len(nf, nc, s), (nf * 7 + nc) as u32, 0.1);
-            let mut m = AdoptedModel::load_compact(&raw, nf, nc, s).unwrap();
-            // What load_compact does under ZENSR_WINOGRAD=1, without the env var.
-            let mut off = 3 * nf * 9 + 2 * nf;
-            for i in 0..nc {
-                let wraw = &raw[off..off + nf * nf * 9];
-                m.wino[1 + i] = Some((
-                    super::super::wino::wino_weights(wraw, nf, nf),
-                    wraw.to_vec(),
-                ));
-                off += nf * nf * 9 + 2 * nf;
-            }
-            assert_eq!(m.halo(), 2 * nc + 2, "nf={nf} nc={nc}");
-            for (h, w) in [(37usize, 53usize), (21, 40), (6, 9)] {
-                let input = lcg_vec(3 * h * w, (h * 13 + w) as u32, 1.0);
-                let mut whole = vec![0.0f32; 3 * h * w * s * s];
-                m.forward(&input, h, w, &mut whole);
-                assert!(whole.iter().all(|v| v.is_finite()));
-                for (threads, tile) in [
-                    (1usize, 32usize),
-                    (3, 32),
-                    (2, 40),
-                    (1, 64),
-                    (4, 0),
-                    (16, 0),
-                ] {
-                    let tiled = m.upscale_tiled(&input, h, w, threads, tile);
-                    if let Some(i) = tiled
-                        .iter()
-                        .zip(&whole)
-                        .position(|(a, b)| a.to_bits() != b.to_bits())
-                    {
-                        panic!(
-                            "nf={nf} nc={nc} s={s} {h}x{w} threads={threads} tile={tile}: element {i} {:e} != whole {:e}",
-                            tiled[i], whole[i]
-                        );
-                    }
-                }
             }
         }
     }

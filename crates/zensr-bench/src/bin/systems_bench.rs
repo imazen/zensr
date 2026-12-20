@@ -73,7 +73,7 @@ fn main() {
             continue;
         };
         let input: Vec<f32> = (0..3 * *n * *n).map(|i| (i % 251) as f32 / 251.0).collect();
-        let out_mp = (*n * *n * m.scale * m.scale) as f64 / 1e6;
+        let out_mp = (*n * *n * m.scale() * m.scale()) as f64 / 1e6;
         for threads in [1usize, 12] {
             let mut best = f64::INFINITY;
             let mut gbest = f64::INFINITY;
@@ -83,7 +83,7 @@ fn main() {
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 best = best.min(ms);
                 let t2 = Instant::now();
-                guarded_merge(&mut sr, &input, *n, *n, m.scale, &GuardConfig::default());
+                guarded_merge(&mut sr, &input, *n, *n, m.scale(), &GuardConfig::default());
                 gbest = gbest.min(t2.elapsed().as_secs_f64() * 1e3);
                 std::hint::black_box(&sr);
             }

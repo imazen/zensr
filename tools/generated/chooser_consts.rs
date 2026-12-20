@@ -1,4 +1,4 @@
-// baked 2026-07-26 from chooser_features.tsv (lianli), sklearn L1-select+L2-refit
+// baked 2026-07-26 from chooser_features.tsv, sklearn L1-select+L2-refit
 // eval (pinned, never fit): see benchmarks/chooser_fit_2026-07-26.txt
 const CHOOSER_FEATURES: &[(&str, f32, f32, f32)] = &[  // (name, median, iqr, weight)
     ("variance", 2558.88, 3411.01, 0.68966),

@@ -89,24 +89,13 @@ next experiment; it has not been performed by this literature review.
 
 ## Retained artifact locations
 
-Read-only filesystem checks on **2026-11-07** found the following under each
-host's primary checkout, at `models/adopted/`:
+Local archive snapshots (**2026-11-07**) retain additional research checkpoints
+outside Git (under `models/adopted/`):
 
-| Host | Verified f16 artifacts |
-|---|---|
-| `i265` | Four model directories: `dejpeg_rt24g`, `dejpeg_rt24h_canon`, `dejpeg_rt24i_canon4`, `dejpeg_rt24z_zen` |
-| `dev` | 47 weight files, including `dejpeg7_graphics`, `dejpeg9_gfxycc`, older realtime experiments, teacher/distillation runs and ×2/×4 SR models |
+- **Realtime models (tracked in Git):** `dejpeg_rt24i_canon4` (embedded in `zensr` under `fast-jpeg-restoration`) and `dejpeg_rt24g`.
+- **Uncommitted research checkpoints (local archive only):** `dejpeg_rt24h_canon`, `dejpeg_rt24z_zen`, `dejpeg7_graphics` (1,190,918 bytes f16), `dejpeg9_gfxycc` (1,190,918 bytes f16), teacher/distillation runs, and ×2/×4 SR models (`nomosuni_compact_2x`, `nomosuni_span_2x`, `nomosuni_span_4x`, `general_x4v3`, `general_wdn_x4v3`, `people_rtc_2x`, `rtc_distill_2x`).
 
-The weight filename is `weights_f16.raw` inside each model directory. The two
-larger repair models on `dev` each have **1,190,918 bytes** of f16 weights.
-Examples of retained SR models there are `nomosuni_compact_2x`,
-`nomosuni_span_2x`, `nomosuni_span_4x`, `general_x4v3`, `general_wdn_x4v3`,
-`people_rtc_2x` and `rtc_distill_2x`.
-
-Only rt24g and canon4 weights are tracked by this repository; a fresh clone
-does not include the other retained artifacts. These locations establish
-presence, not a new quality or provenance validation. Recheck each host's
-`models/adopted/*/weights_f16.raw` before relying on this dated inventory.
+Only `dejpeg_rt24g` and `dejpeg_rt24i_canon4` weights are tracked by this repository; a fresh clone does not include the other retained research artifacts.
 
 ## How canon4 was made
 
@@ -216,7 +205,7 @@ measured compressed sizes and verified draft assets.
 
 The retained canon4 dataset contains **48,000 pairs**, including the 512-pair
 internal validation tail. Its four arrays plus `pairs.tsv` and `meta.json`
-total **4,744,799,731 bytes uncompressed** on i265. These are existing artifacts,
+total **4,744,799,731 bytes uncompressed**. These are existing artifacts,
 not a regenerated dataset. Any archive must distinguish the published imazen-26
 source buckets from zensr's historical reassignment, and carry source
 revision, existing metadata and the missing-per-pair-identity limitation above;

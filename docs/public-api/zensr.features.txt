@@ -1,0 +1,418 @@
+# zensr public API — additions from non-default features
+# features: avx512,fast-jpeg-restoration,jpeg-restoration-core,model-loader,smart-jpeg-restoration,strict-fma,upscale-core
+# (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
+# Encodings: crate-name prefix stripped; auto traits collapse to a
+# count + exceptions; trait impls collapse to one roster line per
+# type (method signatures live at the trait definition); blanket
+# impls omitted; re-export duplicates annotated `[also: path]`.
+# DO NOT EDIT BY HAND — commit regenerated changes with the code.
+
+## summary
+#
+#   pub modules                                 3
+#   pub types (struct/enum/trait/alias)        52
+#   pub consts/statics                         52
+#   free functions                              2
+#   inherent methods                          188
+#   struct fields                              50
+#   enum variants                              53
+#   re-exports                                  2
+#   trait roster entries (type × trait)        97
+#   auto-trait-complete types                  25
+#   auto-trait exceptions                       2
+#
+# per-module pub lines:
+#   (root)                          139
+#   api                             213
+#   model_file                       21
+#   upscale                          29
+
+## items (351 lines)
+
+pub use Offer
+pub use OwnedOffer
+pub mod api
+pub api::AnalysisOfferRef::Borrowed(zenanalyze_api::Offer<'a>)
+pub api::AnalysisOfferRef::Owned(&'a zenanalyze_api::OwnedOffer)
+pub fn api::AnalysisOfferRef<'a>::satisfies_smart_routing(&self) -> bool
+pub api::Consistency::NotEnforced(api::NotProjected)
+pub api::Consistency::Projected
+pub api::Intent::Conservative
+pub api::Intent::Fidelity
+pub api::NotProjected::ChromaGeometry
+pub api::NotProjected::InvalidCoefficients
+pub api::NotProjected::MissingCoefficients
+#[non_exhaustive] pub api::Outcome::Restored
+pub api::Outcome::Restored::analysis_offers: alloc::vec::Vec<api::WindowOffer>
+pub api::Outcome::Restored::consistency: api::Consistency
+pub api::Outcome::Restored::pixels: api::Pixels
+pub api::Outcome::Restored::report: api::Report
+#[non_exhaustive] pub api::Outcome::Unchanged
+pub api::Outcome::Unchanged::analysis_offers: alloc::vec::Vec<api::WindowOffer>
+pub api::Outcome::Unchanged::pixels: api::Pixels
+pub api::Outcome::Unchanged::report: api::Report
+pub api::Outcome::Unchanged::why: api::SkipReason
+pub fn api::Outcome::analysis_offers(&self) -> &[api::WindowOffer]
+pub fn api::Outcome::applied(&self) -> bool
+pub fn api::Outcome::into_pixels(self) -> api::Pixels
+pub fn api::Outcome::pixels(&self) -> &api::Pixels
+pub fn api::Outcome::report(&self) -> &api::Report
+pub fn api::Outcome::status(&self) -> api::Status
+pub fn api::Outcome::summary(&self) -> api::Summary
+pub fn api::Outcome::take_analysis_offers(&mut self) -> alloc::vec::Vec<api::WindowOffer>
+pub api::Routing::Always
+#[non_exhaustive] pub api::Routing::Auto
+pub api::Routing::Auto::min_gain: f32
+pub api::Routing::Never
+pub api::Routing::Smart
+pub const fn api::Routing::auto(f32) -> Self [also: (root)]
+pub api::SkipReason::ConsistencyUnavailable(api::NotProjected)
+pub api::SkipReason::Disabled
+pub api::SkipReason::NearPristine
+#[non_exhaustive] pub api::SkipReason::NotWorthIt
+pub api::SkipReason::NotWorthIt::estimated_gain: f32
+pub api::SkipReason::UnsupportedColorModel
+pub api::Status::Restored(api::Consistency)
+pub api::Status::Unchanged(api::SkipReason)
+pub const fn api::Status::applied(self) -> bool [also: (root)]
+#[non_exhaustive] pub api::WorkspaceOutcome::Restored
+pub api::WorkspaceOutcome::Restored::analysis_offers: &'a [api::WindowOffer]
+pub api::WorkspaceOutcome::Restored::consistency: api::Consistency
+pub api::WorkspaceOutcome::Restored::pixels: api::PixelsRef<'a>
+pub api::WorkspaceOutcome::Restored::report: &'a api::Report
+#[non_exhaustive] pub api::WorkspaceOutcome::Unchanged
+pub api::WorkspaceOutcome::Unchanged::analysis_offers: &'a [api::WindowOffer]
+pub api::WorkspaceOutcome::Unchanged::pixels: api::PixelsRef<'a>
+pub api::WorkspaceOutcome::Unchanged::report: &'a api::Report
+pub api::WorkspaceOutcome::Unchanged::why: api::SkipReason
+pub fn api::WorkspaceOutcome<'a>::analysis_offers(&self) -> &'a [api::WindowOffer]
+pub fn api::WorkspaceOutcome<'a>::applied(&self) -> bool
+pub fn api::WorkspaceOutcome<'a>::pixels(&self) -> api::PixelsRef<'a>
+pub fn api::WorkspaceOutcome<'a>::report(&self) -> &'a api::Report
+pub fn api::WorkspaceOutcome<'a>::status(&self) -> api::Status
+pub fn api::WorkspaceOutcome<'a>::summary(&self) -> api::Summary
+pub fn api::WorkspaceOutcome<'a>::to_owned_outcome(&self) -> core::result::Result<api::Outcome, whereat::at::At<RestoreError>>
+pub const fn api::AnalysisWindow::height(&self) -> u32 [also: (root)]
+pub const fn api::AnalysisWindow::new(u32, u32, u32, u32) -> Self [also: (root)]
+pub const fn api::AnalysisWindow::width(&self) -> u32 [also: (root)]
+pub const fn api::AnalysisWindow::x(&self) -> u32 [also: (root)]
+pub const fn api::AnalysisWindow::y(&self) -> u32 [also: (root)]
+pub fn api::Options::budget(self, Budget) -> Self
+pub const fn api::Options::get_budget(&self) -> core::option::Option<Budget> [also: (root)]
+pub const fn api::Options::get_intent(&self) -> api::Intent [also: (root)]
+pub const fn api::Options::get_limits(&self) -> core::option::Option<Limits> [also: (root)]
+pub const fn api::Options::get_parallelism(&self) -> core::option::Option<Parallelism> [also: (root)]
+pub const fn api::Options::get_require_projection(&self) -> bool [also: (root)]
+pub const fn api::Options::get_routing(&self) -> core::option::Option<api::Routing> [also: (root)]
+pub fn api::Options::intent(self, api::Intent) -> Self
+pub fn api::Options::limits(self, Limits) -> Self
+pub const fn api::Options::new() -> Self [also: (root)]
+pub fn api::Options::parallelism(self, Parallelism) -> Self
+pub fn api::Options::require_projection(self, bool) -> Self
+pub fn api::Options::routing(self, api::Routing) -> Self
+pub fn api::Options::smart_routing(self) -> Self
+pub fn api::Pixels::as_pixels_ref(&self) -> api::PixelsRef<'_>
+pub const fn api::Pixels::height(&self) -> u32 [also: (root)]
+pub fn api::Pixels::into_planes(self) -> alloc::vec::Vec<f32>
+pub fn api::Pixels::planes(&self) -> &[f32]
+pub fn api::Pixels::to_pixel_buf_rgb8(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::Pixels::to_pixel_buf_rgb_f32(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::Pixels::to_rgb8(&self) -> alloc::vec::Vec<u8>
+pub fn api::Pixels::to_rgb_f32(&self) -> alloc::vec::Vec<f32>
+pub fn api::Pixels::try_to_rgb8(&self) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<RestoreError>>
+pub fn api::Pixels::try_to_rgb_f32(&self) -> core::result::Result<alloc::vec::Vec<f32>, whereat::at::At<RestoreError>>
+pub const fn api::Pixels::width(&self) -> u32 [also: (root)]
+pub fn api::Pixels::write_pixel_view(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::Pixels::write_rgb8_strided(&self, &mut [u8], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::Pixels::write_rgb_f32_strided(&self, &mut [f32], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub const fn api::PixelsRef<'a>::height(&self) -> u32 [also: (root)]
+pub const fn api::PixelsRef<'a>::planes(&self) -> &'a [f32] [also: (root)]
+pub fn api::PixelsRef<'a>::to_pixel_buf_rgb8(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::to_pixel_buf_rgb_f32(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::to_rgb8(&self) -> alloc::vec::Vec<u8>
+pub fn api::PixelsRef<'a>::to_rgb_f32(&self) -> alloc::vec::Vec<f32>
+pub fn api::PixelsRef<'a>::try_to_rgb8(&self) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::try_to_rgb_f32(&self) -> core::result::Result<alloc::vec::Vec<f32>, whereat::at::At<RestoreError>>
+pub const fn api::PixelsRef<'a>::width(&self) -> u32 [also: (root)]
+pub fn api::PixelsRef<'a>::write_pixel_view(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::write_rgb8_strided(&self, &mut [u8], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::write_rgb_f32_strided(&self, &mut [f32], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::RepairWorkspace::new() -> Self
+pub api::Report::clamped_fraction: [core::option::Option<f32>; 3]
+pub api::Report::deblocked: bool
+pub api::Report::encoder_family: source::EncoderFamily
+pub api::Report::quality: source::Quality
+pub api::Report::subsampling: source::Subsampling
+pub fn api::Request<'r, 's>::analysis_offer(self, impl core::convert::Into<api::AnalysisOfferRef<'r>>) -> Self
+pub fn api::Request<'r, 's>::analysis_offers(self, &'r [api::WindowOfferRef<'r>]) -> Self
+pub fn api::Request<'r, 's>::budget(self, Budget) -> Self
+pub fn api::Request<'r, 's>::intent(self, api::Intent) -> Self
+pub fn api::Request<'r, 's>::limits(self, Limits) -> Self
+pub fn api::Request<'r, 's>::options(self, api::Options) -> Self
+pub fn api::Request<'r, 's>::parallelism(self, Parallelism) -> Self
+pub fn api::Request<'r, 's>::pulse(self, &'r dyn how_far::pulse::Pulse) -> Self
+pub fn api::Request<'r, 's>::require_projection(self, bool) -> Self
+pub fn api::Request<'r, 's>::routing(self, api::Routing) -> Self
+pub fn api::Request<'r, 's>::run(self) -> core::result::Result<api::Outcome, whereat::at::At<RestoreError>>
+pub fn api::Request<'r, 's>::run_into(self, &mut zenpixels::pixel::view::PixelViewMut<'_>, &mut api::RepairWorkspace) -> core::result::Result<api::Summary, whereat::at::At<RestoreError>>
+pub fn api::Request<'r, 's>::run_into_workspace<'w>(self, &'w mut api::RepairWorkspace) -> core::result::Result<api::WorkspaceOutcome<'w>, whereat::at::At<RestoreError>>
+pub fn api::Request<'r, 's>::smart_routing(self) -> Self
+pub fn api::Request<'r, 's>::stop(self, &'r dyn enough::Stop) -> Self
+pub const fn api::Restorer::default_budget(&self) -> Budget [also: (root)]
+pub fn api::Restorer::estimate(&self, &source::JpegInfo, &api::Options) -> core::result::Result<ResourceEstimate, whereat::at::At<RestoreError>>
+pub fn api::Restorer::fast_jpeg() -> Self
+pub fn api::Restorer::new() -> Self
+pub fn api::Restorer::restore<'r, 's>(&'r self, &'r mut (dyn source::Source + 's)) -> api::Request<'r, 's>
+pub fn api::Restorer::with_bundle(self, model_file::ModelBundle) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn api::Restorer::workspace(&self, Budget, u32, u32) -> core::result::Result<api::RepairWorkspace, whereat::at::At<RestoreError>>
+pub api::Summary::report: api::Report
+pub api::Summary::status: api::Status
+pub const fn api::Summary::applied(&self) -> bool [also: (root)]
+pub fn api::WindowOffer::as_ref(&self) -> api::WindowOfferRef<'_>
+pub fn api::WindowOffer::into_offer(self) -> zenanalyze_api::OwnedOffer
+pub fn api::WindowOffer::new(api::AnalysisWindow, zenanalyze_api::OwnedOffer) -> Self
+pub fn api::WindowOffer::offer(&self) -> &zenanalyze_api::OwnedOffer
+pub const fn api::WindowOffer::window(&self) -> api::AnalysisWindow [also: (root)]
+pub fn api::WindowOfferRef<'a>::new(api::AnalysisWindow, impl core::convert::Into<api::AnalysisOfferRef<'a>>) -> Self
+pub const fn api::WindowOfferRef<'a>::offer(&self) -> api::AnalysisOfferRef<'a> [also: (root)]
+pub const fn api::WindowOfferRef<'a>::window(&self) -> api::AnalysisWindow [also: (root)]
+pub const fn api::smart_routing_request() -> zenanalyze_api::Request<'static>
+pub mod model_file
+pub fn model_file::ModelBundle::budget(&self) -> Budget
+pub const fn model_file::ModelBundle::format_version(&self) -> u32 [also: (root)]
+pub fn model_file::ModelBundle::from_bytes(&[u8]) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::from_file(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::into_restorer(self) -> core::result::Result<api::Restorer, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::into_upscaler(self) -> core::result::Result<upscale::Upscaler, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::is_calibrated(&self) -> bool
+pub fn model_file::ModelBundle::kind(&self) -> ModelKind
+pub fn model_file::ModelBundle::name(&self) -> &str
+pub fn model_file::ModelBundle::scale(&self) -> u32
+pub fn model_file::ModelBundle::space(&self) -> ModelSpace
+pub mod upscale
+pub fn upscale::UpscaleRequest<'a>::limits(self, Limits) -> Self
+pub fn upscale::UpscaleRequest<'a>::parallelism(self, Parallelism) -> Self
+pub fn upscale::UpscaleRequest<'a>::pulse(self, &'a dyn how_far::pulse::Pulse) -> Self
+pub fn upscale::UpscaleRequest<'a>::run(self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn upscale::UpscaleRequest<'a>::run_into(self, &mut zenpixels::pixel::view::PixelViewMut<'_>, &mut upscale::UpscaleWorkspace) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn upscale::UpscaleRequest<'a>::stop(self, &'a dyn enough::Stop) -> Self
+pub fn upscale::UpscaleRequest<'a>::tile(self, u32) -> Self
+pub fn upscale::UpscaleWorkspace::new() -> Self
+pub fn upscale::Upscaler::estimate(&self, u32, u32, Parallelism) -> core::result::Result<ResourceEstimate, whereat::at::At<RestoreError>>
+pub fn upscale::Upscaler::from_bundle(model_file::ModelBundle) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn upscale::Upscaler::kind(&self) -> ModelKind
+pub fn upscale::Upscaler::scale(&self) -> u32
+pub fn upscale::Upscaler::upscale<'a>(&'a self, &'a zenpixels::pixel::view::PixelView<'a>) -> upscale::UpscaleRequest<'a>
+#[non_exhaustive] pub enum AnalysisOfferRef<'a> [also: api]
+pub AnalysisOfferRef::Borrowed(zenanalyze_api::Offer<'a>)
+pub AnalysisOfferRef::Owned(&'a zenanalyze_api::OwnedOffer)
+pub fn api::AnalysisOfferRef<'a>::satisfies_smart_routing(&self) -> bool
+#[non_exhaustive] pub enum Consistency [also: api]
+pub Consistency::NotEnforced(api::NotProjected)
+pub Consistency::Projected
+#[non_exhaustive] pub enum Intent [also: api]
+pub Intent::Conservative
+pub Intent::Fidelity
+#[non_exhaustive] pub enum ModelKind
+pub ModelKind::Compact
+pub ModelKind::Span48
+pub ModelKind::Spanf
+#[non_exhaustive] pub enum ModelSpace
+pub ModelSpace::Rgb
+pub ModelSpace::Ycbcr
+#[non_exhaustive] pub enum NotProjected [also: api]
+pub NotProjected::ChromaGeometry
+pub NotProjected::InvalidCoefficients
+pub NotProjected::MissingCoefficients
+pub enum Outcome [also: api]
+#[non_exhaustive] pub Outcome::Restored
+pub Outcome::Restored::analysis_offers: alloc::vec::Vec<api::WindowOffer>
+pub Outcome::Restored::consistency: api::Consistency
+pub Outcome::Restored::pixels: api::Pixels
+pub Outcome::Restored::report: api::Report
+#[non_exhaustive] pub Outcome::Unchanged
+pub Outcome::Unchanged::analysis_offers: alloc::vec::Vec<api::WindowOffer>
+pub Outcome::Unchanged::pixels: api::Pixels
+pub Outcome::Unchanged::report: api::Report
+pub Outcome::Unchanged::why: api::SkipReason
+pub fn api::Outcome::analysis_offers(&self) -> &[api::WindowOffer]
+pub fn api::Outcome::applied(&self) -> bool
+pub fn api::Outcome::into_pixels(self) -> api::Pixels
+pub fn api::Outcome::pixels(&self) -> &api::Pixels
+pub fn api::Outcome::report(&self) -> &api::Report
+pub fn api::Outcome::status(&self) -> api::Status
+pub fn api::Outcome::summary(&self) -> api::Summary
+pub fn api::Outcome::take_analysis_offers(&mut self) -> alloc::vec::Vec<api::WindowOffer>
+#[non_exhaustive] pub enum Routing [also: api]
+pub Routing::Always
+#[non_exhaustive] pub Routing::Auto
+pub Routing::Auto::min_gain: f32
+pub Routing::Never
+pub Routing::Smart
+#[non_exhaustive] pub enum SkipReason [also: api]
+pub SkipReason::ConsistencyUnavailable(api::NotProjected)
+pub SkipReason::Disabled
+pub SkipReason::NearPristine
+#[non_exhaustive] pub SkipReason::NotWorthIt
+pub SkipReason::NotWorthIt::estimated_gain: f32
+pub SkipReason::UnsupportedColorModel
+#[non_exhaustive] pub enum Status [also: api]
+pub Status::Restored(api::Consistency)
+pub Status::Unchanged(api::SkipReason)
+pub enum WorkspaceOutcome<'a> [also: api]
+#[non_exhaustive] pub WorkspaceOutcome::Restored
+pub WorkspaceOutcome::Restored::analysis_offers: &'a [api::WindowOffer]
+pub WorkspaceOutcome::Restored::consistency: api::Consistency
+pub WorkspaceOutcome::Restored::pixels: api::PixelsRef<'a>
+pub WorkspaceOutcome::Restored::report: &'a api::Report
+#[non_exhaustive] pub WorkspaceOutcome::Unchanged
+pub WorkspaceOutcome::Unchanged::analysis_offers: &'a [api::WindowOffer]
+pub WorkspaceOutcome::Unchanged::pixels: api::PixelsRef<'a>
+pub WorkspaceOutcome::Unchanged::report: &'a api::Report
+pub WorkspaceOutcome::Unchanged::why: api::SkipReason
+pub fn api::WorkspaceOutcome<'a>::analysis_offers(&self) -> &'a [api::WindowOffer]
+pub fn api::WorkspaceOutcome<'a>::applied(&self) -> bool
+pub fn api::WorkspaceOutcome<'a>::pixels(&self) -> api::PixelsRef<'a>
+pub fn api::WorkspaceOutcome<'a>::report(&self) -> &'a api::Report
+pub fn api::WorkspaceOutcome<'a>::status(&self) -> api::Status
+pub fn api::WorkspaceOutcome<'a>::summary(&self) -> api::Summary
+pub fn api::WorkspaceOutcome<'a>::to_owned_outcome(&self) -> core::result::Result<api::Outcome, whereat::at::At<RestoreError>>
+pub struct AnalysisWindow [also: api]
+pub struct AnalysisWindows [also: api]
+pub struct ModelBundle [also: model_file]
+pub fn model_file::ModelBundle::budget(&self) -> Budget
+pub fn model_file::ModelBundle::from_bytes(&[u8]) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::from_file(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::into_restorer(self) -> core::result::Result<api::Restorer, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::into_upscaler(self) -> core::result::Result<upscale::Upscaler, whereat::at::At<RestoreError>>
+pub fn model_file::ModelBundle::is_calibrated(&self) -> bool
+pub fn model_file::ModelBundle::kind(&self) -> ModelKind
+pub fn model_file::ModelBundle::name(&self) -> &str
+pub fn model_file::ModelBundle::scale(&self) -> u32
+pub fn model_file::ModelBundle::space(&self) -> ModelSpace
+pub struct Options [also: api]
+pub fn api::Options::budget(self, Budget) -> Self
+pub fn api::Options::intent(self, api::Intent) -> Self
+pub fn api::Options::limits(self, Limits) -> Self
+pub fn api::Options::parallelism(self, Parallelism) -> Self
+pub fn api::Options::require_projection(self, bool) -> Self
+pub fn api::Options::routing(self, api::Routing) -> Self
+pub fn api::Options::smart_routing(self) -> Self
+pub struct Pixels [also: api]
+pub fn api::Pixels::as_pixels_ref(&self) -> api::PixelsRef<'_>
+pub fn api::Pixels::into_planes(self) -> alloc::vec::Vec<f32>
+pub fn api::Pixels::planes(&self) -> &[f32]
+pub fn api::Pixels::to_pixel_buf_rgb8(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::Pixels::to_pixel_buf_rgb_f32(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::Pixels::to_rgb8(&self) -> alloc::vec::Vec<u8>
+pub fn api::Pixels::to_rgb_f32(&self) -> alloc::vec::Vec<f32>
+pub fn api::Pixels::try_to_rgb8(&self) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<RestoreError>>
+pub fn api::Pixels::try_to_rgb_f32(&self) -> core::result::Result<alloc::vec::Vec<f32>, whereat::at::At<RestoreError>>
+pub fn api::Pixels::write_pixel_view(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::Pixels::write_rgb8_strided(&self, &mut [u8], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::Pixels::write_rgb_f32_strided(&self, &mut [f32], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub struct PixelsRef<'a> [also: api]
+pub fn api::PixelsRef<'a>::to_pixel_buf_rgb8(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::to_pixel_buf_rgb_f32(&self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::to_rgb8(&self) -> alloc::vec::Vec<u8>
+pub fn api::PixelsRef<'a>::to_rgb_f32(&self) -> alloc::vec::Vec<f32>
+pub fn api::PixelsRef<'a>::try_to_rgb8(&self) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::try_to_rgb_f32(&self) -> core::result::Result<alloc::vec::Vec<f32>, whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::write_pixel_view(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::write_rgb8_strided(&self, &mut [u8], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn api::PixelsRef<'a>::write_rgb_f32_strided(&self, &mut [f32], usize) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub struct RepairWorkspace [also: api]
+pub fn api::RepairWorkspace::new() -> Self
+#[non_exhaustive] pub struct Report [also: api]
+pub Report::clamped_fraction: [core::option::Option<f32>; 3]
+pub Report::deblocked: bool
+pub Report::encoder_family: source::EncoderFamily
+pub Report::quality: source::Quality
+pub Report::subsampling: source::Subsampling
+pub struct Request<'r, 's> [also: api]
+pub fn api::Request<'r, 's>::analysis_offer(self, impl core::convert::Into<api::AnalysisOfferRef<'r>>) -> Self
+pub fn api::Request<'r, 's>::analysis_offers(self, &'r [api::WindowOfferRef<'r>]) -> Self
+pub fn api::Request<'r, 's>::budget(self, Budget) -> Self
+pub fn api::Request<'r, 's>::intent(self, api::Intent) -> Self
+pub fn api::Request<'r, 's>::limits(self, Limits) -> Self
+pub fn api::Request<'r, 's>::options(self, api::Options) -> Self
+pub fn api::Request<'r, 's>::parallelism(self, Parallelism) -> Self
+pub fn api::Request<'r, 's>::pulse(self, &'r dyn how_far::pulse::Pulse) -> Self
+pub fn api::Request<'r, 's>::require_projection(self, bool) -> Self
+pub fn api::Request<'r, 's>::routing(self, api::Routing) -> Self
+pub fn api::Request<'r, 's>::run(self) -> core::result::Result<api::Outcome, whereat::at::At<RestoreError>>
+pub fn api::Request<'r, 's>::run_into(self, &mut zenpixels::pixel::view::PixelViewMut<'_>, &mut api::RepairWorkspace) -> core::result::Result<api::Summary, whereat::at::At<RestoreError>>
+pub fn api::Request<'r, 's>::run_into_workspace<'w>(self, &'w mut api::RepairWorkspace) -> core::result::Result<api::WorkspaceOutcome<'w>, whereat::at::At<RestoreError>>
+pub fn api::Request<'r, 's>::smart_routing(self) -> Self
+pub fn api::Request<'r, 's>::stop(self, &'r dyn enough::Stop) -> Self
+pub struct Restorer [also: api]
+pub fn api::Restorer::estimate(&self, &source::JpegInfo, &api::Options) -> core::result::Result<ResourceEstimate, whereat::at::At<RestoreError>>
+pub fn api::Restorer::fast_jpeg() -> Self
+pub fn api::Restorer::new() -> Self
+pub fn api::Restorer::restore<'r, 's>(&'r self, &'r mut (dyn source::Source + 's)) -> api::Request<'r, 's>
+pub fn api::Restorer::with_bundle(self, model_file::ModelBundle) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn api::Restorer::workspace(&self, Budget, u32, u32) -> core::result::Result<api::RepairWorkspace, whereat::at::At<RestoreError>>
+#[non_exhaustive] pub struct Summary [also: api]
+pub Summary::report: api::Report
+pub Summary::status: api::Status
+pub struct UpscaleRequest<'a> [also: upscale]
+pub fn upscale::UpscaleRequest<'a>::limits(self, Limits) -> Self
+pub fn upscale::UpscaleRequest<'a>::parallelism(self, Parallelism) -> Self
+pub fn upscale::UpscaleRequest<'a>::pulse(self, &'a dyn how_far::pulse::Pulse) -> Self
+pub fn upscale::UpscaleRequest<'a>::run(self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<RestoreError>>
+pub fn upscale::UpscaleRequest<'a>::run_into(self, &mut zenpixels::pixel::view::PixelViewMut<'_>, &mut upscale::UpscaleWorkspace) -> core::result::Result<(), whereat::at::At<RestoreError>>
+pub fn upscale::UpscaleRequest<'a>::stop(self, &'a dyn enough::Stop) -> Self
+pub fn upscale::UpscaleRequest<'a>::tile(self, u32) -> Self
+pub struct UpscaleWorkspace [also: upscale]
+pub fn upscale::UpscaleWorkspace::new() -> Self
+pub struct Upscaler [also: upscale]
+pub fn upscale::Upscaler::estimate(&self, u32, u32, Parallelism) -> core::result::Result<ResourceEstimate, whereat::at::At<RestoreError>>
+pub fn upscale::Upscaler::from_bundle(model_file::ModelBundle) -> core::result::Result<Self, whereat::at::At<RestoreError>>
+pub fn upscale::Upscaler::kind(&self) -> ModelKind
+pub fn upscale::Upscaler::scale(&self) -> u32
+pub fn upscale::Upscaler::upscale<'a>(&'a self, &'a zenpixels::pixel::view::PixelView<'a>) -> upscale::UpscaleRequest<'a>
+pub struct WindowOffer [also: api]
+pub fn api::WindowOffer::as_ref(&self) -> api::WindowOfferRef<'_>
+pub fn api::WindowOffer::into_offer(self) -> zenanalyze_api::OwnedOffer
+pub fn api::WindowOffer::new(api::AnalysisWindow, zenanalyze_api::OwnedOffer) -> Self
+pub fn api::WindowOffer::offer(&self) -> &zenanalyze_api::OwnedOffer
+pub struct WindowOfferRef<'a> [also: api]
+pub fn api::WindowOfferRef<'a>::new(api::AnalysisWindow, impl core::convert::Into<api::AnalysisOfferRef<'a>>) -> Self
+pub const fn smart_routing_request() -> zenanalyze_api::Request<'static>
+pub fn smart_routing_windows(u32, u32) -> api::AnalysisWindows [also: api]
+
+## trait impls (27 types)
+
+ModelKind: Clone, Copy, Debug, Eq, PartialEq
+ModelSpace: Clone, Copy, Debug, Default, Eq, PartialEq
+api::AnalysisOfferRef<'a>: Clone, Copy, Debug, From<&'a zenanalyze_api::OwnedOffer>, From<zenanalyze_api::Offer<'a>>
+api::AnalysisWindow: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+api::AnalysisWindows: Clone, Copy, Debug, Deref
+api::Consistency: Clone, Copy, Debug, Eq, Hash, PartialEq
+api::Intent: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+api::NotProjected: Clone, Copy, Debug, Eq, Hash, PartialEq
+api::Options: Clone, Copy, Debug, Default, PartialEq
+api::Outcome: Debug
+api::Pixels: Clone, Debug
+api::PixelsRef<'a>: Clone, Copy, Debug
+api::RepairWorkspace: Debug, Default
+api::Report: Clone, Copy, Debug, Default, PartialEq
+api::Request<'_, '_>: Debug
+api::Restorer: Debug, Default
+api::Routing: Clone, Copy, Debug, Default, PartialEq
+api::SkipReason: Clone, Copy, Debug, PartialEq
+api::Status: Clone, Copy, Debug, Display, PartialEq
+api::Summary: Clone, Copy, Debug, Display, PartialEq
+api::WindowOffer: Clone, Debug
+api::WindowOfferRef<'a>: Clone, Copy, Debug
+api::WorkspaceOutcome<'a>: Debug
+model_file::ModelBundle: Debug
+upscale::UpscaleRequest<'_>: Debug
+upscale::UpscaleWorkspace: Debug, Default
+upscale::Upscaler: Debug
+
+## auto traits
+
+25 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+api::Request<'r, 's>: !RefUnwindSafe !Send !Sync !UnwindSafe
+upscale::UpscaleRequest<'a>: !RefUnwindSafe !UnwindSafe

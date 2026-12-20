@@ -17,7 +17,7 @@ fn main() {
     let model_dir = args.next().unwrap_or_else(|| "rt_distill_2x".into());
     let label = args.next().unwrap_or_else(|| "E_rt".into());
     let rt = load_adopted(&model_dir).expect("student model dir (train first)");
-    assert_eq!(rt.scale, 2);
+    assert_eq!(rt.scale(), 2);
 
     let mut tsv = String::new();
     for (sub, dir) in SUBCORPORA {

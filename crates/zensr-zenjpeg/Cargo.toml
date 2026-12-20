@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "zenjpeg integration for zensr: probe-driven decode policy, restoration pipeline, quantization-consistency projection"
 license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
+publish = false
 
 [dependencies]
 # The version-unifying feature contract, and this crate's INTERCHANGE BOUNDARY:
@@ -28,7 +29,7 @@ zenanalyze-api = { version = "0.1.1", optional = true }
 zenanalyze = { version = "0.2.0", optional = true, features = ["api"] }
 # Published zenjpeg 0.9.1 with APP15 ZENJ encode records, DeblockMode, and zenpixels 0.6.
 zenjpeg = "0.9.1"
-zensr = { path = "../zensr", features = ["jpeg-restoration-core", "upscale-core", "avx512"] }
+zensr = { path = "../zensr", features = ["jpeg-restoration-core", "upscale-core", "__internals", "avx512"] }
 enough = "0.4.5"
 zenhash = { version = "0.1.0", default-features = false, features = ["xxh3", "avx512"] }
 

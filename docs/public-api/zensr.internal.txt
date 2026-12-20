@@ -1,0 +1,106 @@
+# zensr public API — doc(hidden) items and excluded-feature surface
+# excluded features: __internals,__tier_v4
+# (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
+# Encodings: crate-name prefix stripped; auto traits collapse to a
+# count + exceptions; trait impls collapse to one roster line per
+# type (method signatures live at the trait definition); blanket
+# impls omitted; re-export duplicates annotated `[also: path]`.
+# DO NOT EDIT BY HAND — commit regenerated changes with the code.
+
+## summary
+#
+#   pub types (struct/enum/trait/alias)         2
+#   inherent methods                           31
+#   enum variants                               5
+#   re-exports                                  2
+#   trait roster entries (type × trait)        43
+#   auto-trait-complete types                   2
+#
+# per-module pub lines:
+#   (root)                           22
+#   api                               4
+#   model_file                        4
+#   source                            8
+#   upscale                           2
+
+## items (40 lines)
+
+#[non_exhaustive] pub enum ModelKind
+#[non_exhaustive] pub enum ModelSpace
+pub fn Budget::assert_fields_are_eq(&self)
+pub fn Limits::assert_fields_are_eq(&self)
+pub fn ModelKind::assert_fields_are_eq(&self)
+pub fn ModelKind::clone(&self) -> ModelKind
+pub fn ModelKind::eq(&self, &ModelKind) -> bool
+pub fn ModelKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn ModelSpace::assert_fields_are_eq(&self)
+pub fn ModelSpace::clone(&self) -> ModelSpace
+pub fn ModelSpace::default() -> ModelSpace
+pub fn ModelSpace::eq(&self, &ModelSpace) -> bool
+pub fn ModelSpace::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn Parallelism::assert_fields_are_eq(&self)
+pub fn ResourceEstimate::assert_fields_are_eq(&self)
+pub fn api::AnalysisWindow::assert_fields_are_eq(&self)
+pub fn api::Consistency::assert_fields_are_eq(&self)
+pub fn api::Intent::assert_fields_are_eq(&self)
+pub fn api::NotProjected::assert_fields_are_eq(&self)
+pub fn model_file::ModelBundle::kind(&self) -> ModelKind
+pub fn model_file::ModelBundle::kind(&self) -> ModelKind
+pub fn model_file::ModelBundle::space(&self) -> ModelSpace
+pub fn model_file::ModelBundle::space(&self) -> ModelSpace
+pub fn source::Component<'a>::assert_fields_are_eq(&self)
+pub fn source::DecodeMode::assert_fields_are_eq(&self)
+pub fn source::Dimensions::assert_fields_are_eq(&self)
+pub fn source::EncoderFamily::assert_fields_are_eq(&self)
+pub fn source::JpegDctBlocks<'a>::assert_fields_are_eq(&self)
+pub fn source::Needs::assert_fields_are_eq(&self)
+pub fn source::QualityScale::assert_fields_are_eq(&self)
+pub fn source::Subsampling::assert_fields_are_eq(&self)
+pub fn upscale::Upscaler::kind(&self) -> ModelKind
+pub fn upscale::Upscaler::kind(&self) -> ModelKind
+pub use ModelKind
+pub use ModelSpace
+pub ModelKind::Compact
+pub ModelKind::Span48
+pub ModelKind::Spanf
+pub ModelSpace::Rgb
+pub ModelSpace::Ycbcr
+
+## trait impls (32 types)
+
+Budget: TrivialClone
+Limits: TrivialClone
+ModelKind: Clone, Copy, Debug, Eq, PartialEq, TrivialClone
+ModelSpace: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
+Parallelism: TrivialClone
+ResourceEstimate: TrivialClone
+api::AnalysisOfferRef<'a>: TrivialClone
+api::AnalysisWindow: TrivialClone
+api::AnalysisWindows: TrivialClone
+api::Consistency: TrivialClone
+api::Intent: TrivialClone
+api::NotProjected: TrivialClone
+api::Options: TrivialClone
+api::PixelsRef<'a>: TrivialClone
+api::Report: TrivialClone
+api::Routing: TrivialClone
+api::SkipReason: TrivialClone
+api::Status: TrivialClone
+api::Summary: TrivialClone
+api::WindowOfferRef<'a>: TrivialClone
+source::CoefficientsView<'a>: TrivialClone
+source::Component<'a>: TrivialClone
+source::DecodeMode: TrivialClone
+source::Dimensions: TrivialClone
+source::EncodedRgb8<'a>: TrivialClone
+source::EncoderFamily: TrivialClone
+source::JpegDctBlocks<'a>: TrivialClone
+source::JpegInfo: TrivialClone
+source::Needs: TrivialClone
+source::Quality: TrivialClone
+source::QualityScale: TrivialClone
+source::Subsampling: TrivialClone
+
+## auto traits
+
+2 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe

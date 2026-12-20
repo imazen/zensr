@@ -37,7 +37,7 @@ information already lost in the integer body; the comparison measures that.
 
 Latency uses zenbench, shuffled interleaved arms, in-memory identical inputs,
 preloaded models, equal single-thread execution and uniform CPU placement on
-i265. Measure 128, 256, 512 and 1024 square inputs; report execution separately
+an Intel Core Ultra 7 265K workstation. Measure 128, 256, 512 and 1024 square inputs; report execution separately
 from loading/export and from JPEG/metric work. All conversion/activation costs
 stay inside each inference call. Verify integer graph lowering and profile its
 actual selected integer microkernel. No speed multiplier is inferred from file

@@ -122,7 +122,7 @@ fn main() {
     let m_policy = m_policy_dir
         .as_ref()
         .map(|d| load_adopted(d).expect("model policy"));
-    assert!(m_off.scale == 1 && m_auto.scale == 1);
+    assert!(m_off.scale() == 1 && m_auto.scale() == 1);
     let metadata_restorer =
         (std::env::var("ZENSR_EVAL_METADATA").as_deref() == Ok("1")).then(|| {
             zensr_zenjpeg::api::Restorer::new().with_tier(

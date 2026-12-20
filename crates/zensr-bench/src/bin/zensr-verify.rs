@@ -3,7 +3,7 @@
 //! Exits nonzero when max|diff| > 1e-3 on either path.
 
 use std::time::Instant;
-use zensr::micro::{SpanfWeights, spanf_x4, spanf_x4_simd};
+use zensr::micro::{spanf_x4, spanf_x4_simd, SpanfWeights};
 
 fn read_f32(path: &std::path::Path) -> Vec<f32> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
@@ -94,7 +94,7 @@ fn main() {
             "v4x",
             zensr::micro::simd::spanf_x4_simd_force_v4x(&input, 64, 64, &w),
         ),
-        #[cfg(feature = "tier_v4")]
+        #[cfg(feature = "__tier_v4")]
         (
             "v4",
             zensr::micro::simd::spanf_x4_simd_force_v4(&input, 64, 64, &w),

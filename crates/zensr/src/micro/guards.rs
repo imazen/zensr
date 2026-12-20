@@ -23,7 +23,7 @@
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct GuardConfig {
-    /// Max |out - base| in [0,1] units. INFINITY disables. Default 0.25.
+    /// Max `|out - base|` in `[0, 1]` units. `f32::INFINITY` disables. Default 0.25.
     pub residual_clamp: f32,
     /// Enable stochastic-texture gating. Default true.
     pub texture_gate: bool,
@@ -197,7 +197,7 @@ fn hinterp_row(ip: &[f32], xt: &XTab, dst: &mut [f32]) {
     }
 }
 
-/// Bilinear upsample [3,h,w] -> [3,s*h,s*w] (edge-clamped, center-aligned).
+/// Bilinear upsample `[3, h, w]` -> `[3, s*h, s*w]` (edge-clamped, center-aligned).
 /// Separable: h-interp once per LR row, then a contiguous vertical lerp.
 pub fn bilinear_up(lr: &[f32], h: usize, w: usize, s: usize) -> Vec<f32> {
     let (oh, ow) = (h * s, w * s);
@@ -286,7 +286,7 @@ fn ensure_f32_slice(buf: &mut Vec<f32>, len: usize) -> &mut [f32] {
     &mut buf[..len]
 }
 
-/// Apply guards in place on `sr` ([3, s*h, s*w]); `lr` is the [3,h,w] input.
+/// Apply guards in place on `sr` (`[3, s*h, s*w]`); `lr` is the `[3, h, w]` input.
 pub fn guarded_merge(
     sr: &mut [f32],
     lr: &[f32],

@@ -21,7 +21,7 @@ use whereat::{At, at};
 /// Receptive-field radius of the whole net (16 chained 3x3 convs).
 pub const HALO: usize = 16;
 
-/// Multithreaded tiled x4 upscale. `input` is [3,h,w] NCHW f32.
+/// Multithreaded tiled x4 upscale. `input` is `[3, h, w]` NCHW f32.
 /// `tile` is the CORE tile size (extended by up to HALO per side internally);
 /// pass 0 for the measured default (128 — best across 1..24 threads on the
 /// 2026-07-22 sweep; small tiles win on both cache footprint and granularity).

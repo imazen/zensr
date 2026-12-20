@@ -36,11 +36,11 @@ pub enum ContentClass {
 #[non_exhaustive]
 pub struct ChooserReport {
     pub class: ContentClass,
-    /// Logistic p(graphics) in [0,1].
+    /// Logistic `p(graphics)` in `[0, 1]`.
     pub p_graphics: f32,
 }
 
-// baked 2026-07-26 from chooser_features.tsv (extracted on lianli),
+// baked 2026-07-26 from chooser_features.tsv,
 // sklearn L1-select + L2-refit; (name, train-median, train-IQR, weight).
 const CHOOSER_FEATURES: &[(&str, f32, f32, f32)] = &[
     ("variance", 2558.88, 3411.01, 0.68966),
@@ -87,9 +87,14 @@ pub fn chooser_request() -> Request<'static> {
 /// The center 512x512 crop (whole image when smaller) — the geometry the rule
 /// was calibrated on, and the geometry any [`Offer`] fed to
 /// [`classify_from_offer`] must have been produced from.
+///
+/// Returns `None` if `rgb.len() != 3 * w * h`, `w == 0`, `h == 0`, or size overflows.
 #[must_use]
-pub fn center_crop_rgb8(rgb: &[u8], w: usize, h: usize) -> (Vec<u8>, u32, u32) {
-    assert_eq!(rgb.len(), 3 * w * h);
+pub fn try_center_crop_rgb8(rgb: &[u8], w: usize, h: usize) -> Option<(Vec<u8>, u32, u32)> {
+    let expected = w.checked_mul(h)?.checked_mul(3)?;
+    if w == 0 || h == 0 || rgb.len() != expected {
+        return None;
+    }
     let (cw, ch) = (w.min(512), h.min(512));
     let (x0, y0) = ((w - cw) / 2, (h - ch) / 2);
     let mut crop = Vec::with_capacity(3 * cw * ch);
@@ -97,7 +102,13 @@ pub fn center_crop_rgb8(rgb: &[u8], w: usize, h: usize) -> (Vec<u8>, u32, u32) {
         let row = &rgb[((y0 + y) * w + x0) * 3..][..cw * 3];
         crop.extend_from_slice(row);
     }
-    (crop, cw as u32, ch as u32)
+    Some((crop, cw as u32, ch as u32))
+}
+
+/// The center 512x512 crop (whole image when smaller).
+#[must_use]
+pub fn center_crop_rgb8(rgb: &[u8], w: usize, h: usize) -> (Vec<u8>, u32, u32) {
+    try_center_crop_rgb8(rgb, w, h).expect("RGB8 slice length must equal 3 * w * h with w,h > 0")
 }
 
 /// Evaluate the logistic rule over anything that looks a feature up by bare name.
@@ -167,7 +178,12 @@ pub fn classify_rgb8_scanning(
     w: usize,
     h: usize,
 ) -> Result<ChooserReport, zenanalyze::AnalyzeError> {
-    let (crop, cw, ch) = center_crop_rgb8(rgb, w, h);
+    let Some((crop, cw, ch)) = try_center_crop_rgb8(rgb, w, h) else {
+        return Ok(ChooserReport {
+            class: ContentClass::Photo,
+            p_graphics: 0.0,
+        });
+    };
     let offer = zenanalyze::offer_for_request(&crop, cw, ch, &chooser_request())?;
     Ok(classify_from_owned_offer(&offer))
 }

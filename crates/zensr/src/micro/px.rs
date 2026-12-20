@@ -86,7 +86,7 @@ pub fn spanf_x4_px_with_pulse(
         deinterleave_rgb_rows(src, &mut planar, w, h),
         [
             v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
+            v4_t(cfg(__tier_v4)),
             v3_t,
             neon_t,
             wasm128_t,
@@ -107,7 +107,7 @@ pub fn spanf_x4_px_with_pulse(
             interleave_rgb_rows(&out_planar, &mut view, ow, oh),
             [
                 v4x_t(cfg(avx512)),
-                v4_t(cfg(tier_v4)),
+                v4_t(cfg(__tier_v4)),
                 v3_t,
                 neon_t,
                 wasm128_t,
@@ -264,7 +264,7 @@ mod sealed {
     impl_px_tier!(
         px16,
         X64V4Token,
-        #[cfg(all(target_arch = "x86_64", feature = "tier_v4"))]
+        #[cfg(all(target_arch = "x86_64", feature = "__tier_v4"))]
     );
     impl_px_tier!(
         px16,
@@ -273,7 +273,7 @@ mod sealed {
     );
 }
 
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 fn deinterleave_rgb_rows(
     token: Token,
     src: &PixelView<'_>,
@@ -284,7 +284,7 @@ fn deinterleave_rgb_rows(
     <Token as sealed::PxTier>::deinterleave_rgb_rows(token, src, planar, w, h);
 }
 
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 fn interleave_rgb_rows(
     token: Token,
     planar: &[f32],

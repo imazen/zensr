@@ -1,32 +1,29 @@
-//! The restoration API.
+//! The JPEG restoration API.
 //!
-//! Callers declare *intent* and what they *know about the file*; the library
-//! owns policy. Nothing here exposes a research constant, because a caller has
-//! no way to reason about one — they cannot know whether a projection slack of
-//! 0.15 is right, but they can know whether they just encoded the file.
-//!
-//! Current entry points and result semantics: `docs/API.md`.
+//! Callers declare *intent* and optional resource [`Limits`];
+//! the library owns policy, routing calibration, and projection slack.
 
 use crate::calibration::*;
-use crate::{Projection, RestoreConfig, RestoreError};
+use crate::{
+    Budget, Limits, Parallelism, Projection, ResourceEstimate, RestoreConfig, RestoreError,
+};
+use core::fmt;
 use how_far::{NoPulse, Pulse, Stop, StopOnly};
 #[cfg(feature = "model-loader")]
 use std::sync::Arc;
 use whereat::{At, ResultAtExt, at};
 
-pub use crate::Budget;
-
 /// What the caller is optimising for.
 ///
-/// The enum has no `Default` implementation. Requests start with `Fidelity`
-/// and `Routing::Auto { min_gain: 0.25 }` unless overridden explicitly (or by a
-/// mode-1 `.zensr` container).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Requests start with [`Intent::Fidelity`] and calibrated header/coefficient
+/// [`Routing::Auto`] (`min_gain = 0.25`) unless overridden explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Intent {
     /// Maximise measured closeness to the pre-compression original.
     ///
     /// Individual files can still come out worse; this is not a guarantee.
+    #[default]
     Fidelity,
     /// Prefer leaving a file alone when the expected gain is small.
     ///
@@ -34,124 +31,168 @@ pub enum Intent {
     Conservative,
 }
 
-/// What the caller knows about where these bytes came from.
-///
-/// This cannot be measured from the file. Generation detection was
-/// implemented and falsified: there is no operating point where a
-/// conservative answer exists (zero false-gen1 implies zero gen1 recall), and
-/// same-encoder equal-quality recompression is essentially invisible at 9.4%
-/// recall. So it is an input, and absence of evidence is never read as
-/// "freshly encoded".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Provenance {
-    /// Third-party file of unknown history. The safe default.
-    Unknown,
-    /// This process encoded it, once, from an uncompressed source.
-    FreshEncode,
-    // `Generations(u8)` was here and has been REMOVED, not deferred.
-    //
-    // Two separate reasons, and the second is the disqualifying one:
-    //
-    // 1. Generation count is not recoverable from a file. Detection was
-    //    implemented and falsified — no operating point exists where a
-    //    conservative answer is possible, and resizing (which CDNs do
-    //    constantly) destroys the double-quantisation periodicity it relies
-    //    on. So only a caller could supply it, and few can.
-    // 2. Nothing validated existed to DO with it. The measurement is "each
-    //    generation adds roughly 1-2.5 quantizer steps of excess" — an
-    //    ABSOLUTE figure, i.e. `slack_abs`. A first implementation here wired
-    //    it into `slack_q`, which is a FRACTION of the quantizer, with an
-    //    invented per-generation coefficient. Wrong units and a fabricated
-    //    constant.
-    //
-    // Treating it as `Unknown` would have been safe but decorative: identical
-    // behaviour under a different name. Restore the variant when the
-    // n -> slack_abs mapping is measured end to end (ROADMAP 1.9).
-}
-
 /// Why a file was returned unmodified.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SkipReason {
     /// The input is near-pristine for its chroma subsampling, where the model
-    /// is measured to lose frequently. Thresholds depend on the corrected
-    /// probe family, quality scale, and subsampling.
+    /// is measured to lose frequently.
     NearPristine,
-    /// Consistency was required but cannot be certified for this file's
-    /// chroma geometry.
-    ConsistencyUnavailable(NotCertified),
-    /// The default policy declined restoration, [`Routing::Auto`] estimated
-    /// benefit below the caller's threshold, or [`Routing::Never`] was set.
-    /// Carries the policy score: risk-adjusted gain for the decoded default,
-    /// or the legacy estimated gain for an explicit Auto override.
+    /// Full 3-component projection was required (`require_projection(true)`)
+    /// but could not be applied.
+    ConsistencyUnavailable(NotProjected),
+    /// Routing estimated expected benefit below the active threshold.
+    #[non_exhaustive]
     NotWorthIt { estimated_gain: f32 },
-    /// The colour model is not one restoration understands — 4-component
-    /// (CMYK/YCCK) files are decoded and returned untouched.
+    /// Restoration was explicitly disabled via [`Routing::Never`].
+    Disabled,
+    /// The colour model is not supported for restoration (e.g. 4-component
+    /// CMYK/YCCK); decoded pixels were returned untouched.
     UnsupportedColorModel,
 }
 
-/// Why the quantisation box could not be certified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why full 3-component DCT quantization projection could not be applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum NotCertified {
-    /// 4:2:2 and 4:4:0 chroma are not back-projected today.
+pub enum NotProjected {
+    /// 4:2:2, 4:4:0, grayscale, or exotic subsampling cannot project all 3
+    /// YCbCr components today.
     ChromaGeometry,
-    /// The caller opted out.
-    CallerDisabled,
+    /// The codec [`Source`](crate::source::Source) did not expose DCT coefficients.
+    MissingCoefficients,
+    /// The supplied DCT coefficient grid or quantization table did not cover
+    /// the decoded frame geometry or contained invalid (zero) quantizers.
+    InvalidCoefficients,
 }
 
-/// Whether coefficient projection was applied to the output.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Whether DCT quantization-consistency projection was applied to all three
+/// YCbCr components of the restored output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Consistency {
     /// Projection was applied to all three YCbCr components using the
     /// family-calibrated slack. This is not a bit-exact re-encoding guarantee:
     /// slack expands the quantisation intervals, and RGB conversion and
     /// rounding can move coefficients after projection.
-    ///
-    /// This records application of the projection, not a final RGB8 bound
-    /// check or a guarantee of improved perceptual quality.
-    Certified,
-    /// Projection was not applied; `why` is specific.
-    NotEnforced(NotCertified),
+    Projected,
+    /// Full 3-component projection was not applied; the payload explains why
+    /// (individual components that were projected still appear in
+    /// [`Report::clamped_fraction`]).
+    NotEnforced(NotProjected),
 }
 
-/// Chroma subsampling, as a routing input rather than trivia: it decides
-/// whether restoration helps at all at a given quality.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Compact typed outcome status without pixel storage.
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum Chroma {
-    /// 4:4:4 — full chroma resolution. Least damaged at a given quality, so
-    /// the near-pristine threshold is *lower* here.
-    Full,
-    /// 4:2:0 — chroma halved in both axes. The common web case.
-    HalfBoth,
-    /// 4:2:2, 4:4:0, or anything else. Not back-projected today.
-    Other,
+pub enum Status {
+    /// Restoration ran on the decoded frame.
+    Restored(Consistency),
+    /// Restoration was skipped and the plain decode was returned.
+    Unchanged(SkipReason),
 }
 
-/// Why the library did what it did. Every field answers "why did it do that",
-/// which is what was missing during two weeks of measurement.
-#[derive(Clone, Debug)]
+impl Status {
+    /// True when restoration was applied (`Status::Restored(_)`).
+    #[must_use]
+    pub const fn applied(self) -> bool {
+        matches!(self, Self::Restored(_))
+    }
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Restored(Consistency::Projected) => {
+                f.write_str("restoration and 3-component coefficient projection applied")
+            }
+            Self::Restored(Consistency::NotEnforced(why)) => {
+                write!(f, "restoration applied without full projection ({why:?})")
+            }
+            Self::Unchanged(SkipReason::NearPristine) => {
+                f.write_str("restoration skipped: near-pristine input")
+            }
+            Self::Unchanged(SkipReason::Disabled) => {
+                f.write_str("restoration skipped: disabled by caller")
+            }
+            Self::Unchanged(SkipReason::UnsupportedColorModel) => {
+                f.write_str("restoration skipped: unsupported color model")
+            }
+            Self::Unchanged(SkipReason::ConsistencyUnavailable(why)) => {
+                write!(
+                    f,
+                    "restoration skipped: required projection unavailable ({why:?})"
+                )
+            }
+            Self::Unchanged(SkipReason::NotWorthIt { estimated_gain }) => {
+                write!(
+                    f,
+                    "restoration skipped: estimated gain {estimated_gain:.3} below threshold"
+                )
+            }
+        }
+    }
+}
+
+/// Typed, allocation-free provenance and policy report for one restoration call.
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Report {
-    /// Encoder family as the probe names it, from markers and structure.
-    ///
-    /// Note this describes provenance, not the quantiser: measured over 17,739
-    /// files the probe reports `ImageMagick` for 9,626 of which only 180 use
-    /// the ImageMagick table. Use `quality` for quantiser behaviour.
-    pub encoder_family: String,
-    /// Estimated quality on that family's own scale.
-    pub quality: f32,
-    /// Which scale `quality` is on — IJG quality, or a Butteraugli distance.
-    pub quality_scale: String,
-    /// Chroma subsampling; see [`Chroma`].
-    pub chroma: Chroma,
-    /// Whether the coefficient-domain deblock ran.
+    /// Detected or recorded encoder family.
+    pub encoder_family: crate::source::EncoderFamily,
+    /// Estimated or encoder-recorded quality value, scale, and confidence flag.
+    pub quality: crate::source::Quality,
+    /// Chroma subsampling reported by the probe.
+    pub subsampling: crate::source::Subsampling,
+    /// Whether coefficient-domain deblocking was requested from the codec.
+    /// Always `false` on [`Outcome::Unchanged`].
     pub deblocked: bool,
-    /// Fraction of projected coefficients that were clamped, per component.
-    pub clamped_fraction: Vec<f32>,
+    /// Fraction of projected DCT coefficients clamped per component (`[Y, Cb, Cr]`).
+    /// `None` for any component that was not projected.
+    pub clamped_fraction: [Option<f32>; 3],
+}
+
+impl Default for Report {
+    fn default() -> Self {
+        Self {
+            encoder_family: crate::source::EncoderFamily::Unknown,
+            quality: crate::source::Quality::unknown(),
+            subsampling: crate::source::Subsampling::Other,
+            deblocked: false,
+            clamped_fraction: [None; 3],
+        }
+    }
+}
+
+/// Codec-visible restoration status and metadata, separate from decoded sample storage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Summary {
+    /// Typed applied/unchanged decision with consistency or skip reason.
+    pub status: Status,
+    /// Provenance, quality, deblock, and per-component projection diagnostics.
+    pub report: Report,
+}
+
+impl Summary {
+    /// True when restoration was applied (`Status::Restored(_)`).
+    #[must_use]
+    pub const fn applied(&self) -> bool {
+        self.status.applied()
+    }
+}
+
+impl core::fmt::Display for Summary {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{} ({} {} {:.1} {})",
+            self.status,
+            self.report.encoder_family,
+            self.report.quality.scale,
+            self.report.quality.value,
+            self.report.subsampling,
+        )
+    }
 }
 
 /// Native-resolution pixel window evaluated by [`Routing::Smart`].
@@ -161,10 +202,44 @@ pub struct Report {
 #[cfg(feature = "smart-jpeg-restoration")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct AnalysisWindow {
-    pub x: usize,
-    pub y: usize,
-    pub width: usize,
-    pub height: usize,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl AnalysisWindow {
+    /// Construct a native-resolution analysis rectangle.
+    #[must_use]
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[must_use]
+    pub const fn x(&self) -> u32 {
+        self.x
+    }
+
+    #[must_use]
+    pub const fn y(&self) -> u32 {
+        self.y
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
 }
 
 /// Up to five native-resolution [`AnalysisWindow`]s evaluated by
@@ -181,12 +256,7 @@ pub struct AnalysisWindows {
 impl AnalysisWindows {
     pub(crate) const fn empty() -> Self {
         Self {
-            buf: [AnalysisWindow {
-                x: 0,
-                y: 0,
-                width: 0,
-                height: 0,
-            }; 5],
+            buf: [AnalysisWindow::new(0, 0, 0, 0); 5],
             len: 0,
         }
     }
@@ -214,7 +284,7 @@ impl core::ops::Deref for AnalysisWindows {
 /// to [`Routing::Auto`] for sub-block images).
 #[cfg(feature = "smart-jpeg-restoration")]
 #[must_use]
-pub fn smart_routing_windows(width: usize, height: usize) -> AnalysisWindows {
+pub fn smart_routing_windows(width: u32, height: u32) -> AnalysisWindows {
     crate::decoded_router::windows(width, height)
 }
 
@@ -222,9 +292,8 @@ pub fn smart_routing_windows(width: usize, height: usize) -> AnalysisWindows {
 /// columns consumed by [`Routing::Smart`].
 ///
 /// Pass this into `zenanalyze_api::Catalog::union` so an orchestrator can scan
-/// pixels once across multiple pipeline stages (restoration, content chooser,
-/// encoder selection) and supply the resulting offer via
-/// [`Request::analysis_offer`] or [`Request::analysis_offers`].
+/// pixels once across multiple pipeline stages and supply the resulting offer
+/// via [`Request::analysis_offer`] or [`Request::analysis_offers`].
 #[cfg(feature = "smart-jpeg-restoration")]
 #[must_use]
 pub const fn smart_routing_request() -> zenanalyze_api::Request<'static> {
@@ -296,12 +365,12 @@ impl<'a> From<&'a zenanalyze_api::OwnedOffer> for AnalysisOfferRef<'a> {
 }
 
 /// Caller-supplied `zenanalyze-api` analysis offer bound to a specific
-/// native-resolution [`AnalysisWindow`].
+/// native-resolution [`AnalysisWindow`] over the pre-restoration plain RGB8 frame.
 #[cfg(feature = "smart-jpeg-restoration")]
 #[derive(Clone, Copy, Debug)]
 pub struct WindowOfferRef<'a> {
-    pub window: AnalysisWindow,
-    pub offer: AnalysisOfferRef<'a>,
+    pub(crate) window: AnalysisWindow,
+    pub(crate) offer: AnalysisOfferRef<'a>,
 }
 
 #[cfg(feature = "smart-jpeg-restoration")]
@@ -313,27 +382,49 @@ impl<'a> WindowOfferRef<'a> {
             offer: offer.into(),
         }
     }
+
+    #[must_use]
+    pub const fn window(&self) -> AnalysisWindow {
+        self.window
+    }
+
+    #[must_use]
+    pub const fn offer(&self) -> AnalysisOfferRef<'a> {
+        self.offer
+    }
 }
 
-/// Owned `zenanalyze-api` analysis offer computed by `zensr` for one
-/// native-resolution [`AnalysisWindow`] during [`Routing::Smart`].
+/// Owned `zenanalyze-api` analysis offer computed for one native-resolution
+/// [`AnalysisWindow`] over pre-restoration plain decoded RGB8 pixels.
 ///
-/// Computed over the **pre-restoration plain decoded RGB8 pixels** (identical
-/// to output pixels on [`Outcome::Unchanged`]; pre-repair decode on
-/// [`Outcome::Restored`]). Window `0` is always the center window (the whole
-/// image when `width <= 512 && height <= 512`), directly reusable with
-/// [`crate::chooser::classify_from_owned_offer`] and downstream
+/// Window `0` is always the center window (the whole image when
+/// `width <= 512 && height <= 512`), directly reusable by downstream
 /// `zenanalyze-api` consumers.
 #[cfg(feature = "smart-jpeg-restoration")]
 #[derive(Clone, Debug)]
-#[non_exhaustive]
 pub struct WindowOffer {
-    pub window: AnalysisWindow,
-    pub offer: zenanalyze_api::OwnedOffer,
+    window: AnalysisWindow,
+    offer: zenanalyze_api::OwnedOffer,
 }
 
 #[cfg(feature = "smart-jpeg-restoration")]
 impl WindowOffer {
+    /// Pair a native-resolution [`AnalysisWindow`] with an owned `zenanalyze-api` offer.
+    #[must_use]
+    pub fn new(window: AnalysisWindow, offer: zenanalyze_api::OwnedOffer) -> Self {
+        Self { window, offer }
+    }
+
+    #[must_use]
+    pub const fn window(&self) -> AnalysisWindow {
+        self.window
+    }
+
+    #[must_use]
+    pub fn offer(&self) -> &zenanalyze_api::OwnedOffer {
+        &self.offer
+    }
+
     /// Borrow as a [`WindowOfferRef`] to feed into another consumer or request.
     #[must_use]
     pub fn as_ref(&self) -> WindowOfferRef<'_> {
@@ -350,15 +441,14 @@ impl WindowOffer {
     }
 }
 
-/// The result of a restoration request.
+/// The owned result of a restoration request.
 ///
-/// `Unchanged` is a first-class outcome, not an error and not a flag: on
-/// high-quality traffic it is the common path, and a CDN can skip re-encoding
-/// entirely when it sees one.
+/// `Unchanged` is a first-class outcome, not an error: on high-quality traffic
+/// it is the common path, and callers can skip re-encoding when they see one.
 #[derive(Debug)]
 pub enum Outcome {
     /// Policy determined restoration would not help, or could not be applied
-    /// safely. `pixels` is the plain decode.
+    /// safely. `pixels` is always the plain decode (`report.deblocked == false`).
     #[non_exhaustive]
     Unchanged {
         pixels: Pixels,
@@ -379,23 +469,38 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// A lightweight outcome record without retaining a second image buffer.
-    pub fn summary(&self) -> Summary {
-        Summary {
-            applied: matches!(self, Self::Restored { .. }),
-            reason: match self {
-                Self::Restored { .. } => "Restoration and coefficient projection applied".into(),
-                Self::Unchanged { why, .. } => format!("Restoration bypassed: {why:?}"),
-            },
-            report: self.report().clone(),
+    /// True when restoration ran (`Outcome::Restored`).
+    #[must_use]
+    pub fn applied(&self) -> bool {
+        matches!(self, Self::Restored { .. })
+    }
+
+    /// Typed outcome status (`Status::Restored` or `Status::Unchanged`).
+    #[must_use]
+    pub fn status(&self) -> Status {
+        match *self {
+            Self::Restored { consistency, .. } => Status::Restored(consistency),
+            Self::Unchanged { why, .. } => Status::Unchanged(why),
         }
     }
+
+    /// A lightweight `Copy` summary without retaining pixel planes.
+    #[must_use]
+    pub fn summary(&self) -> Summary {
+        Summary {
+            status: self.status(),
+            report: *self.report(),
+        }
+    }
+
     /// Consume the result without cloning its pixel planes.
+    #[must_use]
     pub fn into_pixels(self) -> Pixels {
         match self {
             Self::Restored { pixels, .. } | Self::Unchanged { pixels, .. } => pixels,
         }
     }
+
     /// The pixels, whichever arm this is.
     #[must_use]
     pub fn pixels(&self) -> &Pixels {
@@ -412,10 +517,10 @@ impl Outcome {
         }
     }
 
-    /// Any `zenanalyze-api` [`WindowOffer`]s computed by `zensr` during
+    /// Any `zenanalyze-api` [`WindowOffer`]s newly computed by `zensr` during
     /// [`Routing::Smart`], retained for downstream pipeline consumers.
     ///
-    /// Empty when smart routing did not run or when all windows were satisfied
+    /// Empty when smart routing did not run or when every window was satisfied
     /// by caller-supplied offers.
     #[cfg(feature = "smart-jpeg-restoration")]
     #[must_use]
@@ -430,8 +535,7 @@ impl Outcome {
         }
     }
 
-    /// Move out any `zenanalyze-api` [`WindowOffer`]s computed during
-    /// [`Routing::Smart`] without cloning.
+    /// Move out any newly computed [`WindowOffer`]s without cloning.
     #[cfg(feature = "smart-jpeg-restoration")]
     #[must_use]
     pub fn take_analysis_offers(&mut self) -> Vec<WindowOffer> {
@@ -446,14 +550,6 @@ impl Outcome {
     }
 }
 
-/// Codec-visible restoration status, separate from decoded sample storage.
-#[derive(Clone, Debug)]
-pub struct Summary {
-    pub applied: bool,
-    pub reason: String,
-    pub report: Report,
-}
-
 fn write_planar_to_rgb8_strided(
     planes: &[f32],
     width: usize,
@@ -463,9 +559,9 @@ fn write_planar_to_rgb8_strided(
 ) -> Result<(), At<RestoreError>> {
     let row_bytes = width
         .checked_mul(3)
-        .ok_or_else(|| at!(RestoreError::UnsupportedPixels("RGB8 row width overflow")))?;
+        .ok_or_else(|| at!(RestoreError::InvalidInput("RGB8 row width overflow")))?;
     if stride_bytes < row_bytes {
-        return Err(at!(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::InvalidInput(
             "RGB8 destination stride smaller than width * 3",
         )));
     }
@@ -475,14 +571,10 @@ fn write_planar_to_rgb8_strided(
         (height - 1)
             .checked_mul(stride_bytes)
             .and_then(|n| n.checked_add(row_bytes))
-            .ok_or_else(|| {
-                at!(RestoreError::UnsupportedPixels(
-                    "RGB8 destination size overflow",
-                ))
-            })?
+            .ok_or_else(|| at!(RestoreError::InvalidInput("RGB8 destination size overflow")))?
     };
     if dst.len() < needed {
-        return Err(at!(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::InvalidInput(
             "RGB8 destination buffer too small for dimensions and stride",
         )));
     }
@@ -508,13 +600,11 @@ fn write_planar_to_rgb_f32_strided(
     dst: &mut [f32],
     stride_floats: usize,
 ) -> Result<(), At<RestoreError>> {
-    let row_floats = width.checked_mul(3).ok_or_else(|| {
-        at!(RestoreError::UnsupportedPixels(
-            "RGB f32 row width overflow"
-        ))
-    })?;
+    let row_floats = width
+        .checked_mul(3)
+        .ok_or_else(|| at!(RestoreError::InvalidInput("RGB f32 row width overflow")))?;
     if stride_floats < row_floats {
-        return Err(at!(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::InvalidInput(
             "RGB f32 destination stride smaller than width * 3",
         )));
     }
@@ -525,13 +615,13 @@ fn write_planar_to_rgb_f32_strided(
             .checked_mul(stride_floats)
             .and_then(|n| n.checked_add(row_floats))
             .ok_or_else(|| {
-                at!(RestoreError::UnsupportedPixels(
-                    "RGB f32 destination size overflow",
+                at!(RestoreError::InvalidInput(
+                    "RGB f32 destination size overflow"
                 ))
             })?
     };
     if dst.len() < needed {
-        return Err(at!(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::InvalidInput(
             "RGB f32 destination buffer too small for dimensions and stride",
         )));
     }
@@ -557,7 +647,7 @@ fn write_planar_to_pixel_view(
     dst: &mut zenpixels::PixelViewMut<'_>,
 ) -> Result<(), At<RestoreError>> {
     if dst.width() as usize != width || dst.height() as usize != height {
-        return Err(at!(RestoreError::UnsupportedPixels(
+        return Err(at!(RestoreError::InvalidInput(
             "destination PixelViewMut dimensions do not match restored image",
         )));
     }
@@ -603,55 +693,72 @@ fn write_planar_to_pixel_view(
 #[derive(Clone, Copy, Debug)]
 pub struct PixelsRef<'a> {
     planes: &'a [f32],
-    width: usize,
-    height: usize,
+    width: u32,
+    height: u32,
 }
 
 impl<'a> PixelsRef<'a> {
     #[must_use]
-    pub fn width(&self) -> usize {
+    pub const fn width(&self) -> u32 {
         self.width
     }
 
     #[must_use]
-    pub fn height(&self) -> usize {
+    pub const fn height(&self) -> u32 {
         self.height
     }
 
     /// Planar f32, three planes of `width * height`, values in `0.0..=1.0`.
     #[must_use]
-    pub fn planes(&self) -> &'a [f32] {
+    pub const fn planes(&self) -> &'a [f32] {
         self.planes
+    }
+
+    /// Fallibly allocate tightly packed interleaved `f32` RGB (`width * height * 3`).
+    pub fn try_to_rgb_f32(&self) -> Result<Vec<f32>, At<RestoreError>> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let len = w
+            .checked_mul(h)
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| at!(RestoreError::InvalidInput("RGB f32 size overflow")))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).map_err(|_| {
+            at!(RestoreError::OutOfMemory {
+                requested: len.saturating_mul(core::mem::size_of::<f32>()),
+            })
+        })?;
+        out.resize(len, 0.0);
+        write_planar_to_rgb_f32_strided(self.planes, w, h, &mut out, w * 3)?;
+        Ok(out)
     }
 
     /// Allocate tightly packed interleaved `f32` RGB (`width * height * 3`).
     #[must_use]
     pub fn to_rgb_f32(&self) -> Vec<f32> {
-        let mut out = vec![0.0f32; self.width * self.height * 3];
-        write_planar_to_rgb_f32_strided(
-            self.planes,
-            self.width,
-            self.height,
-            &mut out,
-            self.width * 3,
-        )
-        .expect("tightly packed RGB f32 buffer matches dimensions");
-        out
+        self.try_to_rgb_f32()
+            .expect("RGB f32 output buffer allocation failed")
+    }
+
+    /// Fallibly allocate tightly packed interleaved 8-bit RGB (`width * height * 3`).
+    pub fn try_to_rgb8(&self) -> Result<Vec<u8>, At<RestoreError>> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let len = w
+            .checked_mul(h)
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| at!(RestoreError::InvalidInput("RGB8 size overflow")))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| at!(RestoreError::OutOfMemory { requested: len }))?;
+        out.resize(len, 0);
+        write_planar_to_rgb8_strided(self.planes, w, h, &mut out, w * 3)?;
+        Ok(out)
     }
 
     /// Allocate tightly packed interleaved 8-bit RGB (`width * height * 3`).
     #[must_use]
     pub fn to_rgb8(&self) -> Vec<u8> {
-        let mut out = vec![0u8; self.width * self.height * 3];
-        write_planar_to_rgb8_strided(
-            self.planes,
-            self.width,
-            self.height,
-            &mut out,
-            self.width * 3,
-        )
-        .expect("tightly packed RGB8 buffer matches dimensions");
-        out
+        self.try_to_rgb8()
+            .expect("RGB8 output buffer allocation failed")
     }
 
     /// Write interleaved 8-bit RGB into caller-owned strided storage with zero
@@ -662,70 +769,106 @@ impl<'a> PixelsRef<'a> {
         dst: &mut [u8],
         stride_bytes: usize,
     ) -> Result<(), At<RestoreError>> {
-        write_planar_to_rgb8_strided(self.planes, self.width, self.height, dst, stride_bytes).at()
+        write_planar_to_rgb8_strided(
+            self.planes,
+            self.width as usize,
+            self.height as usize,
+            dst,
+            stride_bytes,
+        )
+        .at()
     }
 
-    /// Write interleaved `f32` RGB into caller-owned strided storage (`stride_floats >= width * 3`)
-    /// with zero heap allocations. Row padding elements (`width * 3 .. stride_floats`)
-    /// are left untouched.
+    /// Write interleaved `f32` RGB into caller-owned strided storage
+    /// (`stride_floats >= width * 3`) with zero heap allocations.
     pub fn write_rgb_f32_strided(
         &self,
         dst: &mut [f32],
         stride_floats: usize,
     ) -> Result<(), At<RestoreError>> {
-        write_planar_to_rgb_f32_strided(self.planes, self.width, self.height, dst, stride_floats)
-            .at()
+        write_planar_to_rgb_f32_strided(
+            self.planes,
+            self.width as usize,
+            self.height as usize,
+            dst,
+            stride_floats,
+        )
+        .at()
     }
 
     /// Write interleaved RGB (`SampleLayout::RGB8` or `SampleLayout::RGBF32`)
-    /// directly into a caller-owned [`zenpixels::PixelViewMut`] (single-slab or
-    /// banded) with zero heap allocations, preserving any row-stride padding.
+    /// directly into a caller-owned [`zenpixels::PixelViewMut`] with zero heap
+    /// allocations, preserving any row-stride padding.
     pub fn write_pixel_view(
         &self,
         dst: &mut zenpixels::PixelViewMut<'_>,
     ) -> Result<(), At<RestoreError>> {
-        write_planar_to_pixel_view(self.planes, self.width, self.height, dst).at()
+        write_planar_to_pixel_view(self.planes, self.width as usize, self.height as usize, dst).at()
     }
 
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
     /// [`CODING_RGB8`](crate::source::CODING_RGB8) (`ColorSpace::Untagged`, coding RGB).
-    pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+    pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<RestoreError>> {
         let mut buf = zenpixels::PixelBuf::new_raw_zeroed(
-            self.width as u32,
-            self.height as u32,
+            self.width,
+            self.height,
             crate::source::CODING_RGB8.clone(),
-        )?;
+        )
+        .map_err(|e| {
+            at!(RestoreError::OutOfMemory {
+                requested: (self.width as usize)
+                    .saturating_mul(self.height as usize)
+                    .saturating_mul(3),
+            })
+            .at_string(move || format!("zenpixels RGB8 allocation: {e}"))
+        })?;
         {
             let mut view = buf.as_view_mut();
-            write_planar_to_pixel_view(self.planes, self.width, self.height, &mut view)
-                .expect("freshly allocated RGB8 PixelBuf matches dimensions");
+            write_planar_to_pixel_view(
+                self.planes,
+                self.width as usize,
+                self.height as usize,
+                &mut view,
+            )?;
         }
         Ok(buf)
     }
 
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
     /// [`CODING_RGBF32`](crate::source::CODING_RGBF32) (`ColorSpace::Untagged`, coding RGB).
-    pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+    pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<RestoreError>> {
         let mut buf = zenpixels::PixelBuf::new_raw_zeroed(
-            self.width as u32,
-            self.height as u32,
+            self.width,
+            self.height,
             crate::source::CODING_RGBF32.clone(),
-        )?;
+        )
+        .map_err(|e| {
+            at!(RestoreError::OutOfMemory {
+                requested: (self.width as usize)
+                    .saturating_mul(self.height as usize)
+                    .saturating_mul(12),
+            })
+            .at_string(move || format!("zenpixels RGBF32 allocation: {e}"))
+        })?;
         {
             let mut view = buf.as_view_mut();
-            write_planar_to_pixel_view(self.planes, self.width, self.height, &mut view)
-                .expect("freshly allocated RGBF32 PixelBuf matches dimensions");
+            write_planar_to_pixel_view(
+                self.planes,
+                self.width as usize,
+                self.height as usize,
+                &mut view,
+            )?;
         }
         Ok(buf)
     }
 }
 
-/// Decoded pixels, planar f32 in 0..=1, three components.
-#[derive(Debug)]
+/// Owned planar f32 pixels (`[3, height, width]` in `0.0..=1.0`, coding RGB).
+#[derive(Clone, Debug)]
 pub struct Pixels {
     planes: Vec<f32>,
-    width: usize,
-    height: usize,
+    width: u32,
+    height: u32,
 }
 
 impl Pixels {
@@ -740,35 +883,52 @@ impl Pixels {
     }
 
     #[must_use]
-    pub fn width(&self) -> usize {
+    pub const fn width(&self) -> u32 {
         self.width
     }
+
     #[must_use]
-    pub fn height(&self) -> usize {
+    pub const fn height(&self) -> u32 {
         self.height
     }
-    /// Planar f32, three planes of `width * height`, values in 0..=1.
+
+    /// Planar f32, three planes of `width * height`, values in `0.0..=1.0`.
     #[must_use]
     pub fn planes(&self) -> &[f32] {
         &self.planes
     }
-    /// Consume unquantized planes into interleaved f32 RGB.
-    pub fn into_rgb_f32(self) -> Vec<f32> {
-        self.as_pixels_ref().to_rgb_f32()
+
+    /// Consume and return the underlying planar `Vec<f32>` (`[3, height, width]`)
+    /// with zero allocation.
+    #[must_use]
+    pub fn into_planes(self) -> Vec<f32> {
+        self.planes
     }
+
+    /// Fallibly allocate tightly packed interleaved `f32` RGB (`width * height * 3`).
+    pub fn try_to_rgb_f32(&self) -> Result<Vec<f32>, At<RestoreError>> {
+        self.as_pixels_ref().try_to_rgb_f32()
+    }
+
     /// Allocate tightly packed interleaved `f32` RGB (`width * height * 3`).
     #[must_use]
     pub fn to_rgb_f32(&self) -> Vec<f32> {
         self.as_pixels_ref().to_rgb_f32()
     }
+
+    /// Fallibly allocate tightly packed interleaved 8-bit RGB (`width * height * 3`).
+    pub fn try_to_rgb8(&self) -> Result<Vec<u8>, At<RestoreError>> {
+        self.as_pixels_ref().try_to_rgb8()
+    }
+
     /// Interleaved 8-bit RGB.
     #[must_use]
     pub fn to_rgb8(&self) -> Vec<u8> {
         self.as_pixels_ref().to_rgb8()
     }
+
     /// Write interleaved 8-bit RGB into caller-owned strided storage with zero
-    /// heap allocations. Row padding bytes (`width * 3 .. stride_bytes`) are
-    /// left untouched.
+    /// heap allocations.
     pub fn write_rgb8_strided(
         &self,
         dst: &mut [u8],
@@ -778,8 +938,9 @@ impl Pixels {
             .write_rgb8_strided(dst, stride_bytes)
             .at()
     }
-    /// Write interleaved `f32` RGB into caller-owned strided storage (`stride_floats >= width * 3`)
-    /// with zero heap allocations.
+
+    /// Write interleaved `f32` RGB into caller-owned strided storage with zero
+    /// heap allocations.
     pub fn write_rgb_f32_strided(
         &self,
         dst: &mut [f32],
@@ -789,38 +950,28 @@ impl Pixels {
             .write_rgb_f32_strided(dst, stride_floats)
             .at()
     }
+
     /// Write interleaved RGB (`SampleLayout::RGB8` or `SampleLayout::RGBF32`)
     /// directly into a caller-owned [`zenpixels::PixelViewMut`] with zero heap
-    /// allocations, preserving any row-stride padding.
+    /// allocations.
     pub fn write_pixel_view(
         &self,
         dst: &mut zenpixels::PixelViewMut<'_>,
     ) -> Result<(), At<RestoreError>> {
         self.as_pixels_ref().write_pixel_view(dst).at()
     }
+
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
-    /// [`CODING_RGB8`](crate::source::CODING_RGB8) (`ColorSpace::Untagged`, coding RGB).
-    pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+    /// [`CODING_RGB8`](crate::source::CODING_RGB8).
+    pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<RestoreError>> {
         self.as_pixels_ref().to_pixel_buf_rgb8()
     }
+
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
-    /// [`CODING_RGBF32`](crate::source::CODING_RGBF32) (`ColorSpace::Untagged`, coding RGB).
-    pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
+    /// [`CODING_RGBF32`](crate::source::CODING_RGBF32).
+    pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<RestoreError>> {
         self.as_pixels_ref().to_pixel_buf_rgb_f32()
     }
-}
-
-/// Estimated projected restoration gain for the canon4 realtime model, in
-/// SSIM2 points. Uses the record-corrected header probe without model inference.
-///
-/// Curves are monotone fits to calibration-image medians, not guarantees for
-/// individual files. Auto routing also measures the luma zero-AC fraction.
-/// See `benchmarks/ship_rt24i_canon4_2026-11-04.md` for held-out results and
-/// the quality/work/harm tradeoff. Other models require separate calibration.
-#[must_use]
-pub fn estimate_gain(probe: &crate::source::JpegInfo) -> f32 {
-    let _ = crate::record::is_recorded(probe);
-    estimate_gain_for(probe, None)
 }
 
 /// Coefficient-domain content class used by the calibrated routing curves.
@@ -835,11 +986,11 @@ fn classify_coefficients_view_at(
     threshold: f32,
 ) -> Option<Content> {
     let luma = coeffs.first()?;
-    let nblocks = luma.coeffs.len() / 64;
+    let nblocks = luma.coeffs().len() / 64;
     if nblocks == 0 {
         return None;
     }
-    let zero_ac = luma.coeffs[..nblocks * 64]
+    let zero_ac = luma.coeffs()[..nblocks * 64]
         .as_chunks::<64>()
         .0
         .iter()
@@ -852,8 +1003,6 @@ fn classify_coefficients_view_at(
     })
 }
 
-/// [`estimate_gain`] with an optional content class. `None` reproduces the
-/// quality-only estimate exactly.
 pub(crate) fn estimate_gain_for(probe: &crate::source::JpegInfo, content: Option<Content>) -> f32 {
     estimate_gain_with_curves(
         probe,
@@ -883,7 +1032,8 @@ pub(crate) fn estimate_gain_with_curves(
     curves: [&[(f32, f32)]; 14],
 ) -> f32 {
     let full = crate::chroma_full_of(probe) == Some(true);
-    match probe.quality.scale {
+    let q = probe.quality();
+    match q.scale {
         crate::source::QualityScale::ButteraugliDistance => {
             let idx = match (content, full) {
                 (None, false) => 6,
@@ -893,12 +1043,12 @@ pub(crate) fn estimate_gain_with_curves(
                 (Some(Content::Graphic), true) => 10,
                 (Some(Content::Photographic), true) => 11,
             };
-            let aq_delta = if probe.jpegli_aq_off {
-                lerp(curves[if full { 13 } else { 12 }], probe.quality.value)
+            let aq_delta = if probe.jpegli_aq_off() {
+                lerp(curves[if full { 13 } else { 12 }], q.value)
             } else {
                 0.0
             };
-            lerp(curves[idx], probe.quality.value) + aq_delta
+            lerp(curves[idx], q.value) + aq_delta
         }
         crate::source::QualityScale::IjgQuality | crate::source::QualityScale::MozjpegQuality => {
             let idx = match (content, full) {
@@ -909,7 +1059,7 @@ pub(crate) fn estimate_gain_with_curves(
                 (Some(Content::Graphic), true) => 4,
                 (Some(Content::Photographic), true) => 5,
             };
-            lerp(curves[idx], probe.quality.value)
+            lerp(curves[idx], q.value)
         }
         _ => 0.0,
     }
@@ -936,17 +1086,25 @@ pub(crate) fn lerp(pts: &[(f32, f32)], x: f32) -> f32 {
 pub enum Routing {
     /// Restore whenever the near-pristine gate allows it.
     Always,
-    /// Never restore; decode and return. Useful for A/B and for kill switches.
+    /// Never restore; return the plain decode (`SkipReason::Disabled`).
     Never,
     /// Restore when the header + coefficient estimate reaches `min_gain` SSIM2
-    /// and the near-pristine gate permits it. Larger thresholds save work and
-    /// suppress some regressions, but also discard real gains.
+    /// and the near-pristine gate permits it.
+    #[non_exhaustive]
     Auto { min_gain: f32 },
     /// Learned decoded-pixel + coefficient router over native-resolution
     /// analysis windows (`zenanalyze`). Only available when the
     /// `smart-jpeg-restoration` feature is enabled.
     #[cfg(feature = "smart-jpeg-restoration")]
     Smart,
+}
+
+impl Routing {
+    /// Construct [`Routing::Auto`] with an explicit minimum expected SSIM2 gain.
+    #[must_use]
+    pub const fn auto(min_gain: f32) -> Self {
+        Self::Auto { min_gain }
+    }
 }
 
 impl Default for Routing {
@@ -957,92 +1115,166 @@ impl Default for Routing {
 }
 
 /// Per-image restoration choices shared by codec and direct engine callers.
-#[derive(Clone, Copy, Debug)]
+///
+/// Leaving `budget`, `routing`, `parallelism`, or `limits` unset inherits the
+/// [`Restorer`]'s own defaults (for example, a Quality-only bundle defaults to
+/// [`Budget::Quality`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Options {
     intent: Intent,
-    provenance: Provenance,
-    budget: Budget,
-    require_consistency: bool,
+    budget: Option<Budget>,
+    require_projection: bool,
     routing: Option<Routing>,
+    parallelism: Option<Parallelism>,
+    limits: Option<Limits>,
 }
-impl Default for Options {
-    fn default() -> Self {
+
+impl Options {
+    /// Construct default options (inherits restorer's default tier and routing).
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             intent: Intent::Fidelity,
-            provenance: Provenance::Unknown,
-            budget: Budget::Realtime,
-            require_consistency: false,
+            budget: None,
+            require_projection: false,
             routing: None,
+            parallelism: None,
+            limits: None,
         }
     }
-}
-impl Options {
+
     /// Set the requested quality/coverage tradeoff.
+    #[must_use]
     pub fn intent(mut self, value: Intent) -> Self {
         self.intent = value;
         self
     }
-    /// Declare what the caller knows about the encoded input.
-    pub fn provenance(mut self, value: Provenance) -> Self {
-        self.provenance = value;
-        self
-    }
-    /// Select the caller-loaded model tier.
+
+    /// Explicitly select a model compute tier instead of the restorer's default.
+    #[must_use]
     pub fn budget(mut self, value: Budget) -> Self {
-        self.budget = value;
+        self.budget = Some(value);
         self
     }
-    /// Require projection of every supported component.
-    pub fn require_consistency(mut self, value: bool) -> Self {
-        self.require_consistency = value;
+
+    /// Return [`Outcome::Unchanged`] if 3-component DCT coefficient projection
+    /// cannot be applied.
+    #[must_use]
+    pub fn require_projection(mut self, value: bool) -> Self {
+        self.require_projection = value;
         self
     }
+
     /// Override routing explicitly.
+    #[must_use]
     pub fn routing(mut self, value: Routing) -> Self {
         self.routing = Some(value);
         self
     }
+
     /// Select the learned decoded-pixel + coefficient router ([`Routing::Smart`]).
     #[cfg(feature = "smart-jpeg-restoration")]
+    #[must_use]
     pub fn smart_routing(mut self) -> Self {
         self.routing = Some(Routing::Smart);
         self
     }
+
+    /// Configure worker parallelism.
+    #[must_use]
+    pub fn parallelism(mut self, value: Parallelism) -> Self {
+        self.parallelism = Some(value);
+        self
+    }
+
+    /// Enforce memory, pixel, and worker thread bounds.
+    #[must_use]
+    pub fn limits(mut self, value: Limits) -> Self {
+        self.limits = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub const fn get_intent(&self) -> Intent {
+        self.intent
+    }
+
+    #[must_use]
+    pub const fn get_budget(&self) -> Option<Budget> {
+        self.budget
+    }
+
+    #[must_use]
+    pub const fn get_require_projection(&self) -> bool {
+        self.require_projection
+    }
+
+    #[must_use]
+    pub const fn get_routing(&self) -> Option<Routing> {
+        self.routing
+    }
+
+    #[must_use]
+    pub const fn get_parallelism(&self) -> Option<Parallelism> {
+        self.parallelism
+    }
+
+    #[must_use]
+    pub const fn get_limits(&self) -> Option<Limits> {
+        self.limits
+    }
 }
 
-/// A reusable restorer. Build once, use for many images.
+struct LoadedTier {
+    model: crate::micro::adopted::AdoptedModel,
+    /// True when this tier carries uncalibrated raw weights (mode-0 manual policy).
+    uncalibrated: bool,
+    #[cfg(feature = "model-loader")]
+    policy: Option<Arc<crate::model_file::RuntimePolicy>>,
+}
+
+/// A reusable JPEG artifact restorer. Build once, reuse across many images.
 ///
-/// Holds one model per [`Budget`] tier the caller chooses to load. Requesting
-/// a tier that was not loaded is an error rather than a silent downgrade —
-/// quietly serving 84 KB weights to a caller who asked for the 1.16 MB tier
-/// would misreport quality with no way to notice.
+/// Holds one calibrated or manual ×1 model per [`Budget`] tier. Requesting a
+/// tier that was not loaded returns [`RestoreError::TierNotLoaded`] rather
+/// than silently downgrading.
 pub struct Restorer {
-    realtime: Option<crate::micro::adopted::AdoptedModel>,
-    quality: Option<crate::micro::adopted::AdoptedModel>,
-    #[cfg(feature = "model-loader")]
-    realtime_policy: Option<Arc<crate::model_file::RuntimePolicy>>,
-    #[cfg(feature = "model-loader")]
-    quality_policy: Option<Arc<crate::model_file::RuntimePolicy>>,
+    realtime: Option<LoadedTier>,
+    quality: Option<LoadedTier>,
     default_budget: Budget,
 }
 
+impl fmt::Debug for Restorer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Restorer")
+            .field("has_realtime", &self.realtime.is_some())
+            .field("has_quality", &self.quality.is_some())
+            .field("default_budget", &self.default_budget)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Restorer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Restorer {
-    /// An empty restorer; add tiers with [`Restorer::with_tier`].
+    /// An empty restorer; load tiers with [`Restorer::with_bundle`] (under
+    /// `model-loader`) or start from [`Restorer::fast_jpeg`] (under
+    /// `fast-jpeg-restoration`).
     #[must_use]
     pub fn new() -> Self {
         Self {
             realtime: None,
             quality: None,
-            #[cfg(feature = "model-loader")]
-            realtime_policy: None,
-            #[cfg(feature = "model-loader")]
-            quality_policy: None,
             default_budget: Budget::Realtime,
         }
     }
 
-    /// Construct a reusable restorer loaded with the embedded fast/realtime ×1
-    /// JPEG restoration model on [`Budget::Realtime`].
+    /// Construct a reusable restorer loaded with the embedded 86 KiB realtime
+    /// ×1 JPEG restoration weights (`canon4`) on [`Budget::Realtime`].
     ///
     /// Requires the `fast-jpeg-restoration` feature.
     #[cfg(feature = "fast-jpeg-restoration")]
@@ -1051,30 +1283,74 @@ impl Restorer {
         let weights = crate::micro::decode_all_f16(crate::micro::FAST_JPEG_WEIGHTS_F16);
         let model = crate::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1)
             .expect("embedded fast JPEG restoration weights are valid");
-        Self::new().with_tier(Budget::Realtime, model)
+        Self {
+            realtime: Some(LoadedTier {
+                model,
+                uncalibrated: false,
+                #[cfg(feature = "model-loader")]
+                policy: None,
+            }),
+            quality: None,
+            default_budget: Budget::Realtime,
+        }
     }
 
-    /// Load weights for a tier. Which tier a set of weights belongs to is the
-    /// caller's to track; it is not derivable from the bytes.
-    #[must_use]
-    pub fn with_tier(mut self, tier: Budget, model: crate::micro::adopted::AdoptedModel) -> Self {
-        match tier {
-            Budget::Realtime => {
-                self.realtime = Some(model);
-                #[cfg(feature = "model-loader")]
-                {
-                    self.realtime_policy = None;
-                }
-            }
-            Budget::Quality => {
-                self.quality = Some(model);
-                #[cfg(feature = "model-loader")]
-                {
-                    self.quality_policy = None;
-                }
-            }
+    /// Attach a validated ×1 `.zensr` [`ModelBundle`](crate::ModelBundle) to
+    /// its declared [`Budget`] tier, preserving its weight-bound calibration.
+    ///
+    /// Multiple bundles (e.g. Realtime + Quality) can be combined on one
+    /// `Restorer`. If this is the first tier loaded, it becomes the restorer's
+    /// default budget.
+    #[cfg(feature = "model-loader")]
+    pub fn with_bundle(mut self, bundle: crate::ModelBundle) -> Result<Self, At<RestoreError>> {
+        let (model, budget, policy) = bundle.into_restorer_parts()?;
+        let had_any = self.realtime.is_some() || self.quality.is_some();
+        let entry = LoadedTier {
+            model,
+            uncalibrated: policy.mode == 0,
+            policy: Some(policy),
+        };
+        match budget {
+            Budget::Realtime => self.realtime = Some(entry),
+            Budget::Quality => self.quality = Some(entry),
         }
-        self
+        if !had_any {
+            self.default_budget = budget;
+        }
+        Ok(self)
+    }
+
+    /// Load an uncalibrated raw ×1 model onto `tier` (unstable; requires `__internals`).
+    ///
+    /// Enforces manual mode (`Routing::Always` or `Routing::Never`) so foreign
+    /// weights never silently inherit `canon4` routing curves.
+    #[cfg(feature = "__internals")]
+    #[doc(hidden)]
+    pub fn with_uncalibrated_tier(
+        mut self,
+        tier: Budget,
+        model: crate::micro::adopted::AdoptedModel,
+    ) -> Result<Self, At<RestoreError>> {
+        if model.scale() != 1 {
+            return Err(at!(RestoreError::UnsupportedModel(
+                "JPEG restoration requires a x1 model",
+            )));
+        }
+        let had_any = self.realtime.is_some() || self.quality.is_some();
+        let entry = LoadedTier {
+            model,
+            uncalibrated: true,
+            #[cfg(feature = "model-loader")]
+            policy: None,
+        };
+        match tier {
+            Budget::Realtime => self.realtime = Some(entry),
+            Budget::Quality => self.quality = Some(entry),
+        }
+        if !had_any {
+            self.default_budget = tier;
+        }
+        Ok(self)
     }
 
     #[cfg(feature = "model-loader")]
@@ -1083,43 +1359,163 @@ impl Restorer {
         budget: Budget,
         policy: Arc<crate::model_file::RuntimePolicy>,
     ) -> Self {
-        let mut restorer = Self::new().with_tier(budget, model);
+        let entry = LoadedTier {
+            model,
+            uncalibrated: policy.mode == 0,
+            policy: Some(policy),
+        };
+        let mut r = Self::new();
         match budget {
-            Budget::Realtime => restorer.realtime_policy = Some(policy),
-            Budget::Quality => restorer.quality_policy = Some(policy),
+            Budget::Realtime => r.realtime = Some(entry),
+            Budget::Quality => r.quality = Some(entry),
         }
-        restorer.default_budget = budget;
-        restorer
+        r.default_budget = budget;
+        r
     }
 
-    fn tier(&self, b: Budget) -> Option<&crate::micro::adopted::AdoptedModel> {
+    fn tier(&self, b: Budget) -> Option<&LoadedTier> {
         match b {
             Budget::Realtime => self.realtime.as_ref(),
             Budget::Quality => self.quality.as_ref(),
         }
     }
 
-    #[cfg(feature = "model-loader")]
-    fn policy(&self, b: Budget) -> Option<&crate::model_file::RuntimePolicy> {
-        match b {
-            Budget::Realtime => self.realtime_policy.as_deref(),
-            Budget::Quality => self.quality_policy.as_deref(),
+    /// The default [`Budget`] tier selected when [`Options::budget`] is not set.
+    #[must_use]
+    pub const fn default_budget(&self) -> Budget {
+        self.default_budget
+    }
+
+    /// Estimate `zensr`-owned peak working-set memory and effective thread count
+    /// for restoring `info` with `options`.
+    pub fn estimate(
+        &self,
+        info: &crate::source::JpegInfo,
+        options: &Options,
+    ) -> Result<ResourceEstimate, At<RestoreError>> {
+        let dims = info.dimensions();
+        if dims.width == 0 || dims.height == 0 {
+            return Err(at!(RestoreError::InvalidInput(
+                "image dimensions must be non-zero",
+            )));
         }
+        let pixels = u64::from(dims.width) * u64::from(dims.height);
+        let plane_bytes = pixels
+            .checked_mul(12)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("frame buffer overflow")))?;
+
+        let budget = options.budget.unwrap_or(self.default_budget);
+        let Some(loaded) = self.tier(budget) else {
+            return Err(at!(RestoreError::TierNotLoaded));
+        };
+        let limits = options.limits.unwrap_or_default();
+        let par = limits.clamp_parallelism(options.parallelism.unwrap_or_default());
+        let req_threads = par.resolve();
+
+        #[cfg(feature = "model-loader")]
+        let explicit_tile = loaded.policy.as_deref().map_or(0, |p| p.tile);
+        #[cfg(not(feature = "model-loader"))]
+        let explicit_tile = 0usize;
+
+        let (w, h) = (dims.width as usize, dims.height as usize);
+        let tile = loaded
+            .model
+            .plan_tile_size(h, w, req_threads, explicit_tile)?;
+        let tiles = w.div_ceil(tile) * h.div_ceil(tile);
+        let threads = req_threads.min(tiles.max(1));
+        let halo = loaded.model.halo();
+        let eh = h.min(tile).saturating_add(2 * halo);
+        let ew = w.min(tile).saturating_add(2 * halo);
+        let per_tile = loaded
+            .model
+            .scratch_bytes_for_tile(eh, ew, tiles > 1)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("tile scratch overflow")))?;
+        let model_scratch = per_tile
+            .checked_mul(threads as u64)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("scratch size overflow")))?;
+        // Guard scratch (~5 f32/px) + 4:2:0 chroma scratch (~2 f32/px)
+        let aux_scratch = pixels.saturating_mul(28);
+        let scratch_bytes = model_scratch.saturating_add(aux_scratch);
+        // Two full-frame f32 planar buffers (buf_a + buf_b) + scratch
+        let peak_bytes = plane_bytes.saturating_mul(2).saturating_add(scratch_bytes);
+        Ok(ResourceEstimate {
+            peak_bytes,
+            scratch_bytes,
+            threads,
+        })
+    }
+
+    /// Pre-allocate a [`RepairWorkspace`] sized for frames up to
+    /// `max_width × max_height` on `budget` using the model's real tile planner.
+    pub fn workspace(
+        &self,
+        budget: Budget,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<RepairWorkspace, At<RestoreError>> {
+        if max_width == 0 || max_height == 0 {
+            return Err(at!(RestoreError::InvalidInput(
+                "workspace dimensions must be non-zero",
+            )));
+        }
+        let loaded = self
+            .tier(budget)
+            .ok_or_else(|| at!(RestoreError::TierNotLoaded))?;
+        #[cfg(feature = "model-loader")]
+        let explicit_tile = loaded.policy.as_deref().map_or(0, |p| p.tile);
+        #[cfg(not(feature = "model-loader"))]
+        let explicit_tile = 0usize;
+
+        let (w, h) = (max_width as usize, max_height as usize);
+        let tile = loaded.model.plan_tile_size(h, w, 1, explicit_tile)?;
+        let tile_h = h.min(tile);
+        let tile_w = w.min(tile);
+        let plane = w
+            .checked_mul(h)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("workspace dimensions overflow")))?;
+        let total = 3usize
+            .checked_mul(plane)
+            .ok_or_else(|| at!(RestoreError::InvalidInput("workspace buffer overflow")))?;
+
+        let mut ws = RepairWorkspace::new();
+        ws.model_ws = crate::micro::adopted::ModelWorkspace::try_with_tile_capacity(
+            &loaded.model,
+            tile_h,
+            tile_w,
+        )?;
+        ws.guard_scratch = crate::micro::guards::GuardScratch::with_capacity(h, w);
+        ws.chroma_scratch = crate::micro::consist::ChromaScratch::with_capacity(
+            w.div_ceil(16) * 8,
+            h.div_ceil(16) * 8,
+        );
+        ws.buf_a.try_reserve(total).map_err(|_| {
+            at!(RestoreError::OutOfMemory {
+                requested: total.saturating_mul(core::mem::size_of::<f32>()),
+            })
+        })?;
+        ws.buf_b.try_reserve(total).map_err(|_| {
+            at!(RestoreError::OutOfMemory {
+                requested: total.saturating_mul(core::mem::size_of::<f32>()),
+            })
+        })?;
+        Ok(ws)
     }
 
     /// Begin a restoration request.
     #[must_use]
-    pub fn restore<'a>(&'a self, source: &'a mut dyn crate::source::Source) -> Request<'a> {
+    pub fn restore<'r, 's>(
+        &'r self,
+        source: &'r mut (dyn crate::source::Source + 's),
+    ) -> Request<'r, 's> {
         Request {
             restorer: self,
             source,
             intent: Intent::Fidelity,
-            provenance: Provenance::Unknown,
-            budget: self.default_budget,
+            budget: None,
             routing: None,
-            require_consistency: false,
-            threads: 0,
-            workspace: None,
+            require_projection: false,
+            parallelism: Parallelism::Single,
+            limits: Limits::default(),
             cancel: Cancel::Pulse(&NoPulse),
             #[cfg(feature = "smart-jpeg-restoration")]
             inbound_offers: crate::decoded_router::InboundOffers::None,
@@ -1127,13 +1523,11 @@ impl Restorer {
     }
 }
 
-/// Reusable scratch buffers for zero-allocation steady-state restoration.
+/// Reusable scratch buffers for zero-allocation steady-state single-threaded
+/// restoration via [`Request::run_into_workspace`].
 ///
-/// Allocate one `RepairWorkspace` per worker thread (or pipeline instance) and
-/// pass it across images via [`Request::run_into_workspace`] (zero warm heap
-/// allocations when paired with caller-owned strided output buffers) or
-/// [`Request::workspace`] (reuses internal scratch while returning an owned
-/// [`Outcome`]).
+/// Create lazily with [`RepairWorkspace::new`] or pre-size for a known maximum
+/// frame with [`Restorer::workspace`].
 #[derive(Debug)]
 pub struct RepairWorkspace {
     pub(crate) model_ws: crate::micro::adopted::ModelWorkspace,
@@ -1143,8 +1537,8 @@ pub struct RepairWorkspace {
     pub(crate) router_scratch: crate::decoded_router::DecodedRouterScratch,
     pub(crate) buf_a: Vec<f32>,
     pub(crate) buf_b: Vec<f32>,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
     pub(crate) restore_report: crate::RestoreReport,
     pub(crate) api_report: Report,
 }
@@ -1165,49 +1559,8 @@ impl RepairWorkspace {
             width: 0,
             height: 0,
             restore_report: crate::RestoreReport::default(),
-            api_report: Report {
-                encoder_family: String::new(),
-                quality: 0.0,
-                quality_scale: String::new(),
-                chroma: Chroma::Other,
-                deblocked: false,
-                clamped_fraction: Vec::new(),
-            },
+            api_report: Report::default(),
         }
-    }
-
-    /// Create a pre-sized workspace for frames up to `max_width × max_height`
-    /// and a specific [`AdoptedModel`](crate::micro::adopted::AdoptedModel) /
-    /// tile geometry (`tile == 0` uses 192, the largest automatic tile size).
-    #[must_use]
-    pub fn with_capacity(
-        max_width: usize,
-        max_height: usize,
-        model: &crate::micro::adopted::AdoptedModel,
-        tile: usize,
-    ) -> Self {
-        let max_tile = if tile == 0 { 192 } else { tile };
-        let tile_h = max_height.min(max_tile).max(32);
-        let tile_w = max_width.min(max_tile).max(32);
-        let plane = max_width.saturating_mul(max_height);
-        let total = plane.saturating_mul(3);
-        let mut ws = Self::new();
-        ws.model_ws =
-            crate::micro::adopted::ModelWorkspace::with_tile_capacity(model, tile_h, tile_w);
-        ws.guard_scratch = crate::micro::guards::GuardScratch::with_capacity(max_height, max_width);
-        ws.chroma_scratch = crate::micro::consist::ChromaScratch::with_capacity(
-            max_width.div_ceil(16) * 8,
-            max_height.div_ceil(16) * 8,
-        );
-        ws.buf_a.reserve(total);
-        ws.buf_b.reserve(total);
-        ws.restore_report.encoder_family.reserve(64);
-        ws.restore_report.quality_scale.reserve(32);
-        ws.restore_report.projection.reserve(3);
-        ws.api_report.encoder_family.reserve(64);
-        ws.api_report.quality_scale.reserve(32);
-        ws.api_report.clamped_fraction.reserve(3);
-        ws
     }
 }
 
@@ -1222,7 +1575,7 @@ impl Default for RepairWorkspace {
 #[derive(Debug)]
 pub enum WorkspaceOutcome<'a> {
     /// Policy determined restoration would not help, or could not be applied
-    /// safely. `pixels` is the plain decode.
+    /// safely. `pixels` is always the plain decode (`report.deblocked == false`).
     #[non_exhaustive]
     Unchanged {
         pixels: PixelsRef<'a>,
@@ -1249,6 +1602,15 @@ impl<'a> WorkspaceOutcome<'a> {
         matches!(self, Self::Restored { .. })
     }
 
+    /// Typed outcome status (`Status::Restored` or `Status::Unchanged`).
+    #[must_use]
+    pub fn status(&self) -> Status {
+        match *self {
+            Self::Restored { consistency, .. } => Status::Restored(consistency),
+            Self::Unchanged { why, .. } => Status::Unchanged(why),
+        }
+    }
+
     /// Borrow the decoded or restored planar pixels.
     #[must_use]
     pub fn pixels(&self) -> PixelsRef<'a> {
@@ -1265,8 +1627,8 @@ impl<'a> WorkspaceOutcome<'a> {
         }
     }
 
-    /// Borrow any `zenanalyze-api` [`WindowOffer`]s computed by `zensr` during
-    /// [`Routing::Smart`], stored inside the caller's [`RepairWorkspace`].
+    /// Borrow any `zenanalyze-api` [`WindowOffer`]s newly computed by `zensr`
+    /// during [`Routing::Smart`], stored inside the caller's [`RepairWorkspace`].
     #[cfg(feature = "smart-jpeg-restoration")]
     #[must_use]
     pub fn analysis_offers(&self) -> &'a [WindowOffer] {
@@ -1280,17 +1642,49 @@ impl<'a> WorkspaceOutcome<'a> {
         }
     }
 
-    /// Allocate an owned [`Summary`] snapshot.
+    /// Lightweight `Copy` summary snapshot.
     #[must_use]
     pub fn summary(&self) -> Summary {
         Summary {
-            applied: self.applied(),
-            reason: match self {
-                Self::Restored { .. } => "Restoration and coefficient projection applied".into(),
-                Self::Unchanged { why, .. } => format!("Restoration bypassed: {why:?}"),
-            },
-            report: self.report().clone(),
+            status: self.status(),
+            report: *self.report(),
         }
+    }
+
+    /// Fallibly clone into an owned [`Outcome`].
+    pub fn to_owned_outcome(&self) -> Result<Outcome, At<RestoreError>> {
+        let src = self.pixels();
+        let mut planes = Vec::new();
+        planes.try_reserve_exact(src.planes.len()).map_err(|_| {
+            at!(RestoreError::OutOfMemory {
+                requested: src.planes.len().saturating_mul(core::mem::size_of::<f32>()),
+            })
+        })?;
+        planes.extend_from_slice(src.planes);
+        let pixels = Pixels {
+            planes,
+            width: src.width,
+            height: src.height,
+        };
+        let report = *self.report();
+        #[cfg(feature = "smart-jpeg-restoration")]
+        let analysis_offers = self.analysis_offers().to_vec();
+        Ok(match *self {
+            Self::Unchanged { why, .. } => Outcome::Unchanged {
+                pixels,
+                why,
+                report,
+                #[cfg(feature = "smart-jpeg-restoration")]
+                analysis_offers,
+            },
+            Self::Restored { consistency, .. } => Outcome::Restored {
+                pixels,
+                consistency,
+                report,
+                #[cfg(feature = "smart-jpeg-restoration")]
+                analysis_offers,
+            },
+        })
     }
 }
 
@@ -1306,36 +1700,54 @@ enum Cancel<'a> {
     Stop(&'a dyn Stop),
 }
 
-/// A pending restoration request.
-pub struct Request<'a> {
-    restorer: &'a Restorer,
-    source: &'a mut dyn crate::source::Source,
+/// A pending JPEG restoration request.
+pub struct Request<'r, 's> {
+    restorer: &'r Restorer,
+    source: &'r mut (dyn crate::source::Source + 's),
     intent: Intent,
-    provenance: Provenance,
-    budget: Budget,
+    budget: Option<Budget>,
     routing: Option<Routing>,
-    require_consistency: bool,
-    threads: usize,
-    workspace: Option<&'a mut RepairWorkspace>,
-    cancel: Cancel<'a>,
+    require_projection: bool,
+    parallelism: Parallelism,
+    limits: Limits,
+    cancel: Cancel<'r>,
     #[cfg(feature = "smart-jpeg-restoration")]
-    inbound_offers: crate::decoded_router::InboundOffers<'a>,
+    inbound_offers: crate::decoded_router::InboundOffers<'r>,
 }
 
-impl Default for Restorer {
-    fn default() -> Self {
-        Self::new()
+impl fmt::Debug for Request<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("restorer", self.restorer)
+            .field("intent", &self.intent)
+            .field("budget", &self.budget)
+            .field("routing", &self.routing)
+            .field("require_projection", &self.require_projection)
+            .field("parallelism", &self.parallelism)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
     }
 }
 
-impl<'a> Request<'a> {
-    /// Apply the same per-image choices used by codec integrations.
+impl<'r, 's> Request<'r, 's> {
+    /// Apply per-image [`Options`]; only explicitly configured fields on
+    /// `options` override earlier setters on this request.
+    #[must_use]
     pub fn options(mut self, options: Options) -> Self {
         self.intent = options.intent;
-        self.provenance = options.provenance;
-        self.budget = options.budget;
-        self.require_consistency = options.require_consistency;
-        self.routing = options.routing;
+        if let Some(b) = options.budget {
+            self.budget = Some(b);
+        }
+        self.require_projection = options.require_projection;
+        if let Some(r) = options.routing {
+            self.routing = Some(r);
+        }
+        if let Some(p) = options.parallelism {
+            self.parallelism = p;
+        }
+        if let Some(l) = options.limits {
+            self.limits = l;
+        }
         self
     }
 
@@ -1346,28 +1758,18 @@ impl<'a> Request<'a> {
         self
     }
 
-    /// What is known about the file's history. Defaults to
-    /// [`Provenance::Unknown`], which is the safe reading.
-    #[must_use]
-    pub fn provenance(mut self, p: Provenance) -> Self {
-        self.provenance = p;
-        self
-    }
-
-    /// Compute budget. Defaults to [`Budget::Realtime`].
+    /// Compute budget tier. Defaults to the restorer's [`Restorer::default_budget`].
     #[must_use]
     pub fn budget(mut self, b: Budget) -> Self {
-        self.budget = b;
+        self.budget = Some(b);
         self
     }
 
-    /// Return [`Outcome::Unchanged`] if coefficient projection cannot be applied
-    /// to all three YCbCr components. This requires projection availability;
-    /// it does not verify the bounds again after RGB conversion and rounding.
-    /// See [`Consistency::Certified`] for the scope of that report.
+    /// Return [`Outcome::Unchanged`] if 3-component DCT coefficient projection
+    /// cannot be applied.
     #[must_use]
-    pub fn require_consistency(mut self, on: bool) -> Self {
-        self.require_consistency = on;
+    pub fn require_projection(mut self, on: bool) -> Self {
+        self.require_projection = on;
         self
     }
 
@@ -1376,8 +1778,7 @@ impl<'a> Request<'a> {
     /// By default, requests use calibrated header/coefficient [`Routing::Auto`]
     /// at 0.25 SSIM2 (or a mode-1 `.zensr` container's embedded router when loaded
     /// via `model-loader`). Enabling `smart-jpeg-restoration` never silently
-    /// alters default routing; opt in with [`Request::smart_routing`] or
-    /// `Request::routing(Routing::Smart)`.
+    /// alters default routing on [`Restorer::fast_jpeg`].
     #[must_use]
     pub fn routing(mut self, r: Routing) -> Self {
         self.routing = Some(r);
@@ -1398,68 +1799,66 @@ impl<'a> Request<'a> {
     /// (`width <= 512 && height <= 512`) so [`Routing::Smart`] reuses it
     /// without re-scanning pixels.
     ///
-    /// Ignored for images larger than 512 px on either axis (preventing
-    /// whole-image/downscaled features from being misapplied to native 512×512
-    /// windows); use [`Request::analysis_offers`] with explicit
-    /// [`AnalysisWindow`] coordinates for larger images.
+    /// Ignored for images larger than 512 px on either axis; use
+    /// [`Request::analysis_offers`] with explicit [`AnalysisWindow`]
+    /// coordinates for larger images.
     #[cfg(feature = "smart-jpeg-restoration")]
     #[must_use]
-    pub fn analysis_offer(mut self, offer: impl Into<AnalysisOfferRef<'a>>) -> Self {
+    pub fn analysis_offer(mut self, offer: impl Into<AnalysisOfferRef<'r>>) -> Self {
         self.inbound_offers = crate::decoded_router::InboundOffers::Single(offer.into());
         self
     }
 
     /// Supply pre-computed `zenanalyze-api` offers keyed by native
     /// [`AnalysisWindow`] (see [`smart_routing_windows`] and
-    /// [`smart_routing_request`]). Any window whose offer satisfies
-    /// [`smart_routing_request`] is reused with zero `zenanalyze` work; missing
-    /// or version-drifted windows fall back to `zensr`'s own scan and are
-    /// returned in `Outcome::analysis_offers()`.
+    /// [`smart_routing_request`]).
     #[cfg(feature = "smart-jpeg-restoration")]
     #[must_use]
-    pub fn analysis_offers(mut self, offers: &'a [WindowOfferRef<'a>]) -> Self {
+    pub fn analysis_offers(mut self, offers: &'r [WindowOfferRef<'r>]) -> Self {
         self.inbound_offers = crate::decoded_router::InboundOffers::Windows(offers);
         self
     }
 
-    /// Worker threads; 0 means choose automatically.
+    /// Configure worker parallelism. Defaults to [`Parallelism::Single`].
     #[must_use]
-    pub fn threads(mut self, n: usize) -> Self {
-        self.threads = n;
+    pub fn parallelism(mut self, parallelism: Parallelism) -> Self {
+        self.parallelism = parallelism;
         self
     }
 
-    /// Reuse `ws` scratch buffers when executing [`Request::run`].
-    ///
-    /// For zero-allocation steady-state execution that also avoids allocating
-    /// an owned [`Outcome`] per frame, call [`Request::run_into_workspace`].
+    /// Enforce memory, pixel count, and worker thread bounds before allocation.
     #[must_use]
-    pub fn workspace(mut self, ws: &'a mut RepairWorkspace) -> Self {
-        self.workspace = Some(ws);
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
         self
     }
 
     /// Attach a `how-far` [`Pulse`] for cooperative cancellation and per-tile
-    /// progress reporting (checked between convolution layers and tiles).
+    /// progress reporting.
     #[must_use]
-    pub fn pulse(mut self, pulse: &'a dyn Pulse) -> Self {
+    pub fn pulse(mut self, pulse: &'r dyn Pulse) -> Self {
         self.cancel = Cancel::Pulse(pulse);
         self
     }
 
-    /// Attach an `enough` / `how-far` [`Stop`] token for cooperative
-    /// cancellation without progress reporting.
+    /// Attach a [`Stop`] token for cooperative cancellation without progress
+    /// reporting.
     #[must_use]
-    pub fn stop(mut self, stop: &'a dyn Stop) -> Self {
+    pub fn stop(mut self, stop: &'r dyn Stop) -> Self {
         self.cancel = Cancel::Stop(stop);
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_with_cancel(
         restorer: &Restorer,
         prepared: &mut dyn crate::source::Source,
-        options: Options,
-        threads: usize,
+        intent: Intent,
+        budget: Budget,
+        routing_override: Option<Routing>,
+        require_projection: bool,
+        parallelism: Parallelism,
+        limits: Limits,
         ws: &mut RepairWorkspace,
         cancel: Cancel<'_>,
         #[cfg(feature = "smart-jpeg-restoration")]
@@ -1469,8 +1868,12 @@ impl<'a> Request<'a> {
             Cancel::Pulse(pulse) => Self::execute_into_workspace(
                 restorer,
                 prepared,
-                options,
-                threads,
+                intent,
+                budget,
+                routing_override,
+                require_projection,
+                parallelism,
+                limits,
                 ws,
                 pulse,
                 #[cfg(feature = "smart-jpeg-restoration")]
@@ -1481,8 +1884,12 @@ impl<'a> Request<'a> {
                 Self::execute_into_workspace(
                     restorer,
                     prepared,
-                    options,
-                    threads,
+                    intent,
+                    budget,
+                    routing_override,
+                    require_projection,
+                    parallelism,
+                    limits,
                     ws,
                     &pulse,
                     #[cfg(feature = "smart-jpeg-restoration")]
@@ -1492,11 +1899,16 @@ impl<'a> Request<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_into_workspace(
         restorer: &Restorer,
         prepared: &mut dyn crate::source::Source,
-        options: Options,
-        threads: usize,
+        intent: Intent,
+        budget: Budget,
+        routing_override: Option<Routing>,
+        require_projection: bool,
+        parallelism: Parallelism,
+        limits: Limits,
         ws: &mut RepairWorkspace,
         pulse: &dyn Pulse,
         #[cfg(feature = "smart-jpeg-restoration")]
@@ -1505,36 +1917,76 @@ impl<'a> Request<'a> {
         pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
         #[cfg(feature = "smart-jpeg-restoration")]
         ws.router_scratch.produced_offers.clear();
-        let Options {
-            intent,
-            provenance,
-            budget,
-            require_consistency,
-            routing: routing_override,
-        } = options;
-        let model = restorer
+
+        if let Some(Routing::Auto { min_gain }) = routing_override
+            && !min_gain.is_finite()
+        {
+            return Err(at!(RestoreError::InvalidInput(
+                "Routing::Auto min_gain must be finite",
+            )));
+        }
+
+        // Enforce pixel limit upfront before any decoding or allocation.
+        let (num_components, dims, recorded, geometry_unavailable) = {
+            let probe = prepared.info();
+            let dims = probe.dimensions();
+            if dims.width == 0 || dims.height == 0 {
+                return Err(at!(RestoreError::InvalidInput(
+                    "image dimensions must be non-zero",
+                )));
+            }
+            limits.check_pixels(u64::from(dims.width) * u64::from(dims.height))?;
+            (
+                probe.num_components(),
+                dims,
+                crate::record::is_recorded(probe),
+                crate::chroma_full_of(probe).is_none(),
+            )
+        };
+
+        // Explicit `Routing::Never` bypasses model lookup & inference cleanly.
+        if matches!(routing_override, Some(Routing::Never)) {
+            let cfg = RestoreConfig::default().with_projection(Projection::Off);
+            crate::restore_prepared_into(None, &cfg, true, prepared, ws, pulse).at()?;
+            sync_report(ws);
+            return Ok(OutcomeKind::Unchanged(SkipReason::Disabled));
+        }
+
+        // 4-component (CMYK/YCCK) or unsupported component counts return plain pixels untouched.
+        if num_components != 1 && num_components != 3 {
+            let cfg = RestoreConfig::default().with_projection(Projection::Off);
+            crate::restore_prepared_into(None, &cfg, true, prepared, ws, pulse).at()?;
+            sync_report(ws);
+            return Ok(OutcomeKind::Unchanged(SkipReason::UnsupportedColorModel));
+        }
+
+        let loaded = restorer
             .tier(budget)
             .ok_or_else(|| at!(RestoreError::TierNotLoaded))?;
+        let model = &loaded.model;
 
         #[cfg(feature = "model-loader")]
-        let policy = restorer.policy(budget);
-        #[cfg(feature = "model-loader")]
-        let manual = policy.is_some_and(|p| p.mode == 0);
-        #[cfg(not(feature = "model-loader"))]
-        let manual = false;
+        let policy = loaded.policy.as_deref();
+        let manual = loaded.uncalibrated;
         if manual && !matches!(routing_override, Some(Routing::Always | Routing::Never)) {
             return Err(at!(RestoreError::UnsupportedModel(
                 "uncalibrated model requires explicit Routing::Always or Routing::Never",
             )));
         }
 
-        let (recorded, geometry_unavailable) = {
-            let probe = prepared.info();
-            (
-                crate::record::is_recorded(probe),
-                crate::chroma_full_of(probe).is_none(),
-            )
-        };
+        // Enforce peak memory limit before heavy work.
+        let eff_par = limits.clamp_parallelism(parallelism);
+        let eff_threads = eff_par.resolve();
+        if limits.max_bytes().is_some() {
+            let est_opts = Options::new()
+                .budget(budget)
+                .parallelism(eff_par)
+                .limits(limits);
+            let est = restorer.estimate(prepared.info(), &est_opts)?;
+            limits.check_bytes(est.peak_bytes)?;
+        }
+        let _ = dims;
+
         #[cfg(feature = "model-loader")]
         let default_min_gain = policy.map_or(0.25, |p| p.min_gain);
         #[cfg(not(feature = "model-loader"))]
@@ -1586,14 +2038,11 @@ impl<'a> Request<'a> {
         };
         let content = if needs_content {
             prepared
-                .prepare(crate::source::Needs {
-                    pixels: None,
-                    coefficients: true,
-                })
+                .prepare(crate::source::Needs::coefficients_only(), pulse)
                 .at()?;
             prepared
                 .coefficients_view()
-                .ok()
+                .at()?
                 .as_ref()
                 .and_then(|c| classify_coefficients_view_at(c, graphic_threshold))
         } else {
@@ -1661,16 +2110,11 @@ impl<'a> Request<'a> {
         #[cfg(not(feature = "smart-jpeg-restoration"))]
         let _ = recorded;
 
-        // Slack, gate thresholds and deblock policy are derived from the probe
-        // and the caller's declarations — never surfaced.
         let mut cfg = RestoreConfig::default()
-            .with_threads(threads)
+            .with_threads(eff_threads)
             .with_high_q_identity(!learned && !manual)
             .with_projection(Projection::Auto);
 
-        // Conservative gates earlier, trading restoration coverage for fewer
-        // observed regressions on the calibration grid. It is not a per-file
-        // quality guarantee; alternative routing policies are evaluated separately.
         #[cfg(feature = "model-loader")]
         let conservative_margin = policy.map_or(6.0, |p| p.conservative_margin);
         #[cfg(not(feature = "model-loader"))]
@@ -1689,58 +2133,43 @@ impl<'a> Request<'a> {
             cfg.projection = Projection::Fixed(policy.projection(prepared.info()));
         }
 
-        // Provenance currently affects only whether the strict box is
-        // available. `FreshEncode` is the one claim that unlocks anything, and
-        // even that is left to the family calibration today rather than
-        // hard-coded here.
-        let _ = provenance;
-
-        // A routed-out file still gets a faithful decode; the caller needs
-        // pixels either way, and Unchanged is a first-class outcome.
         if skip {
             cfg = cfg.with_projection(Projection::Off);
         }
         crate::restore_prepared_into(
-            model,
+            Some(model),
             &cfg,
-            skip || (require_consistency && geometry_unavailable),
+            skip || (require_projection && geometry_unavailable),
             prepared,
             ws,
             pulse,
         )
         .at()?;
+
         let consistency_unavailable =
-            geometry_unavailable || ws.restore_report.projection.len() != 3;
-        if require_consistency
+            geometry_unavailable || ws.restore_report.projected_count != 3;
+        let not_projected_reason = ws
+            .restore_report
+            .projection_failure
+            .unwrap_or(NotProjected::ChromaGeometry);
+
+        if require_projection
             && consistency_unavailable
             && !skip
             && !ws.restore_report.skipped_model_high_q
             && !geometry_unavailable
         {
-            // A partial projection cannot satisfy the request. Return the
-            // decode, never restored pixels labeled Unchanged.
-            crate::restore_prepared_into(model, &cfg, true, prepared, ws, pulse).at()?;
+            // Partial or missing projection cannot satisfy `require_projection(true)`.
+            // Return plain decoded pixels, never restored pixels labeled Unchanged.
+            let plain_cfg = RestoreConfig::default().with_projection(Projection::Off);
+            crate::restore_prepared_into(None, &plain_cfg, true, prepared, ws, pulse).at()?;
+            sync_report(ws);
+            return Ok(OutcomeKind::Unchanged(SkipReason::ConsistencyUnavailable(
+                not_projected_reason,
+            )));
         }
-        let chroma = match ws.restore_report.chroma_full {
-            Some(true) => Chroma::Full,
-            Some(false) => Chroma::HalfBoth,
-            None => Chroma::Other,
-        };
-        ws.api_report.encoder_family.clear();
-        ws.api_report
-            .encoder_family
-            .push_str(&ws.restore_report.encoder_family);
-        ws.api_report.quality = ws.restore_report.est_quality;
-        ws.api_report.quality_scale.clear();
-        ws.api_report
-            .quality_scale
-            .push_str(&ws.restore_report.quality_scale);
-        ws.api_report.chroma = chroma;
-        ws.api_report.deblocked = ws.restore_report.used_deblock_auto;
-        ws.api_report.clamped_fraction.clear();
-        ws.api_report
-            .clamped_fraction
-            .extend(ws.restore_report.projection.iter().map(|p| p.clamped_frac));
+
+        sync_report(ws);
 
         if skip {
             return Ok(OutcomeKind::Unchanged(SkipReason::NotWorthIt {
@@ -1751,11 +2180,11 @@ impl<'a> Request<'a> {
             return Ok(OutcomeKind::Unchanged(SkipReason::NearPristine));
         }
         let consistency = if consistency_unavailable {
-            Consistency::NotEnforced(NotCertified::ChromaGeometry)
+            Consistency::NotEnforced(not_projected_reason)
         } else {
-            Consistency::Certified
+            Consistency::Projected
         };
-        if require_consistency && let Consistency::NotEnforced(why) = consistency {
+        if require_projection && let Consistency::NotEnforced(why) = consistency {
             return Ok(OutcomeKind::Unchanged(SkipReason::ConsistencyUnavailable(
                 why,
             )));
@@ -1766,39 +2195,32 @@ impl<'a> Request<'a> {
     /// Execute into `ws`, returning borrowed planar pixels and report views
     /// without allocating an owned [`Outcome`].
     ///
-    /// When `ws` has already warmed up to the frame/tile dimensions (or was
-    /// constructed with [`RepairWorkspace::with_capacity`]) and the caller's
-    /// [`Source`](crate::source::Source) reuses its decode buffers (including
-    /// [`Source::coefficients_view`](crate::source::Source::coefficients_view)),
-    /// engine execution, guards, projection, and strided output writers perform
-    /// zero heap allocations.
-    ///
-    /// (Note: when [`Routing::Smart`] runs under `smart-jpeg-restoration`, the
-    /// external `zenanalyze::offer_for_request` feature scanner allocates its
-    /// internal `OwnedOffer`.)
+    /// When `ws` is already warmed to the frame/tile dimensions (or constructed
+    /// with [`Restorer::workspace`]), `parallelism == Parallelism::Single`,
+    /// `Source` reuses its decode buffers, and (if [`Routing::Smart`]) pre-computed
+    /// offers satisfy the windows, engine execution, guards, projection, and
+    /// strided writers perform zero heap allocations.
     pub fn run_into_workspace<'w>(
         self,
         ws: &'w mut RepairWorkspace,
     ) -> Result<WorkspaceOutcome<'w>, At<RestoreError>> {
-        let options = Options {
-            intent: self.intent,
-            provenance: self.provenance,
-            budget: self.budget,
-            require_consistency: self.require_consistency,
-            routing: self.routing,
-        };
+        let budget = self.budget.unwrap_or(self.restorer.default_budget);
         let kind = Self::execute_with_cancel(
             self.restorer,
             self.source,
-            options,
-            self.threads,
+            self.intent,
+            budget,
+            self.routing,
+            self.require_projection,
+            self.parallelism,
+            self.limits,
             ws,
             self.cancel,
             #[cfg(feature = "smart-jpeg-restoration")]
             self.inbound_offers,
         )
         .at()?;
-        let total = ws.width * ws.height * 3;
+        let total = (ws.width as usize) * (ws.height as usize) * 3;
         let pixels = PixelsRef {
             planes: &ws.buf_a[..total],
             width: ws.width,
@@ -1825,65 +2247,51 @@ impl<'a> Request<'a> {
         })
     }
 
-    /// Run it.
+    /// Run restoration into `ws` and write the final RGB8 or RGBF32 pixels
+    /// directly into caller-owned `dst`, returning the [`Summary`].
+    ///
+    /// Symmetric with [`UpscaleRequest::run_into`](crate::UpscaleRequest::run_into).
+    /// Performs zero warm heap allocations on single-threaded execution when
+    /// `ws` is already sized for the image.
+    pub fn run_into(
+        self,
+        dst: &mut zenpixels::PixelViewMut<'_>,
+        ws: &mut RepairWorkspace,
+    ) -> Result<Summary, At<RestoreError>> {
+        let out = self.run_into_workspace(ws)?;
+        out.pixels().write_pixel_view(dst).at()?;
+        Ok(out.summary())
+    }
+
+    /// Run restoration and return an owned [`Outcome`].
     pub fn run(self) -> Result<Outcome, At<RestoreError>> {
-        let Self {
-            restorer,
-            source,
-            intent,
-            provenance,
-            budget,
-            routing,
-            require_consistency,
-            threads,
-            workspace,
-            cancel,
-            #[cfg(feature = "smart-jpeg-restoration")]
-            inbound_offers,
-        } = self;
-
-        let mut temp_ws;
-        let (ws, take_planes) = match workspace {
-            Some(ws) => (ws, false),
-            None => {
-                temp_ws = RepairWorkspace::new();
-                (&mut temp_ws, true)
-            }
-        };
-
-        let options = Options {
-            intent,
-            provenance,
-            budget,
-            require_consistency,
-            routing,
-        };
+        let budget = self.budget.unwrap_or(self.restorer.default_budget);
+        let mut temp_ws = RepairWorkspace::new();
         let kind = Self::execute_with_cancel(
-            restorer,
-            source,
-            options,
-            threads,
-            ws,
-            cancel,
+            self.restorer,
+            self.source,
+            self.intent,
+            budget,
+            self.routing,
+            self.require_projection,
+            self.parallelism,
+            self.limits,
+            &mut temp_ws,
+            self.cancel,
             #[cfg(feature = "smart-jpeg-restoration")]
-            inbound_offers,
+            self.inbound_offers,
         )
         .at()?;
-        let total = ws.width * ws.height * 3;
-        let planes = if take_planes {
-            ws.buf_a.truncate(total);
-            core::mem::take(&mut ws.buf_a)
-        } else {
-            ws.buf_a[..total].to_vec()
-        };
+        let total = (temp_ws.width as usize) * (temp_ws.height as usize) * 3;
+        temp_ws.buf_a.truncate(total);
         let pixels = Pixels {
-            planes,
-            width: ws.width,
-            height: ws.height,
+            planes: core::mem::take(&mut temp_ws.buf_a),
+            width: temp_ws.width,
+            height: temp_ws.height,
         };
-        let report = ws.api_report.clone();
+        let report = temp_ws.api_report;
         #[cfg(feature = "smart-jpeg-restoration")]
-        let analysis_offers = core::mem::take(&mut ws.router_scratch.produced_offers);
+        let analysis_offers = core::mem::take(&mut temp_ws.router_scratch.produced_offers);
         Ok(match kind {
             OutcomeKind::Unchanged(why) => Outcome::Unchanged {
                 pixels,
@@ -1901,4 +2309,14 @@ impl<'a> Request<'a> {
             },
         })
     }
+}
+
+fn sync_report(ws: &mut RepairWorkspace) {
+    ws.api_report = Report {
+        encoder_family: ws.restore_report.encoder_family,
+        quality: ws.restore_report.quality,
+        subsampling: ws.restore_report.subsampling,
+        deblocked: ws.restore_report.used_deblock_auto,
+        clamped_fraction: ws.restore_report.clamped_fraction,
+    };
 }
