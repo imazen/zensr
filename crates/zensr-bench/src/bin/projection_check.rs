@@ -4,8 +4,8 @@
 //! All model arms keep guards and decode policy identical and disable routing
 //! and the high-quality gate. This is a diagnostic, not a routing frontier.
 use std::{fs, io::Write, path::Path};
+use zensr::micro::consist::{rgb_to_ycbcr_planes, ZIGZAG_TO_NATURAL};
 use zensr_bench::{ssim2, Rgb8Img};
-use zensr_micro::consist::{rgb_to_ycbcr_planes, ZIGZAG_TO_NATURAL};
 use zensr_zenjpeg::{Projection, RestoreConfig};
 // Share the exact record correction without expanding the product's public API.
 #[path = "../../../zensr-zenjpeg/src/record/probe.rs"]

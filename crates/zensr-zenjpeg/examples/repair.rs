@@ -1,6 +1,6 @@
 //! Run with `repair input.jpg output.rgb8 [--model path.zensr]`.
 use std::{env, error::Error, fs, io, path::Path};
-use zensr_micro::{adopted::AdoptedModel, decode_all_f16};
+use zensr::micro::{adopted::AdoptedModel, decode_all_f16};
 use zensr_zenjpeg::{
     api::{Budget, Restorer, Routing},
     model_file::ModelBundle,

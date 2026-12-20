@@ -9,4 +9,4 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-zensr-micro = { path = "../zensr-micro", features = ["internals"] }
+zensr = { path = "../zensr", features = ["upscale-core", "internals", "avx512"] }

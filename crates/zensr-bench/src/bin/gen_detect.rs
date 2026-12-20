@@ -58,8 +58,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
+use zensr::micro::consist::ZIGZAG_TO_NATURAL;
 use zensr_bench::*;
-use zensr_micro::consist::ZIGZAG_TO_NATURAL;
 
 const GEN1_QS: &[u32] = &[35, 55, 75, 92];
 /// (q1, q2) pairs for the two-generation classes. q1<q2 (recompressed at
@@ -658,7 +658,7 @@ fn fdct_luma(y: &[f32], w: usize, h: usize, bx: usize, by: usize) -> [f32; 64] {
 /// Per-coefficient excess = (|c_true - c_hat| - Q/2)/Q of a final JPEG's luma
 /// coefficients vs the TRUE DCT of `truth` (same dimensions).
 fn truth_excess(truth: &Rgb8Img, jpg: &[u8], out: &mut Vec<f32>, out_nz: &mut Vec<f32>) -> bool {
-    use zensr_micro::consist::rgb_to_ycbcr_planes;
+    use zensr::micro::consist::rgb_to_ycbcr_planes;
     let Ok(dc) = zenjpeg::decoder::Decoder::new().decode_coefficients(jpg, enough::Unstoppable)
     else {
         return false;

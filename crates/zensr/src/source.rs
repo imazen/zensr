@@ -1,11 +1,16 @@
 //! Codec-supplied samples and coefficient views. This crate never decodes JPEG.
 use crate::RestoreError;
-use std::fmt;
 use whereat::At;
+
+/// Zigzag index -> natural (row-major) index, JPEG standard order.
+pub const ZIGZAG_TO_NATURAL: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
 
 /// Color-unspecified 8-bit RGB format (`SampleLayout::RGB8`, `ColorSpace::Untagged`)
 /// representing JPEG coding-space RGB samples prior to ICC conversion.
-#[cfg(feature = "zenpixels")]
 pub static CODING_RGB8: zenpixels::PixelFormat = zenpixels::PixelFormat::new_const(
     zenpixels::SampleLayout::RGB8,
     zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
@@ -13,43 +18,201 @@ pub static CODING_RGB8: zenpixels::PixelFormat = zenpixels::PixelFormat::new_con
 
 /// Color-unspecified 32-bit float RGB format (`SampleLayout::RGBF32`, `ColorSpace::Untagged`)
 /// representing JPEG coding-space RGB samples prior to ICC conversion.
-#[cfg(feature = "zenpixels")]
 pub static CODING_RGBF32: zenpixels::PixelFormat = zenpixels::PixelFormat::new_const(
     zenpixels::SampleLayout::RGBF32,
     zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
 );
 
-/// Stable codec classification spelling; Debug intentionally preserves the measured category.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Category(pub String);
-impl Category {
-    /// Borrow the underlying classification string without formatting overhead.
+/// Codec-independent JPEG encoder family used by restoration policy and routing.
+///
+/// Mirrors `zenjpeg::detect::EncoderFamily` as a zero-allocation `Copy` enum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EncoderFamily {
+    /// IJG tables + standard Huffman (libjpeg-turbo, Pillow, etc.).
+    LibjpegTurbo,
+    /// IJG tables + optimized Huffman (typically ImageMagick).
+    ImageMagick,
+    /// IJG tables where turbo/Pillow/ImageMagick cannot be distinguished.
+    IjgFamily,
+    /// Progressive + Robidoux tables + optimized Huffman (mozjpeg).
+    Mozjpeg,
+    /// 3-table YCbCr cjpegli / zenjpeg lineage.
+    CjpegliYcbcr,
+    /// 3-table XYB cjpegli / zenjpeg lineage.
+    CjpegliXyb,
+    /// Adobe Photoshop tables and APP14/APP13 markers.
+    Photoshop,
+    /// Windows GDI+ / WIC.
+    WindowsImaging,
+    /// Unrecognised or custom encoder tables.
+    #[default]
+    Unknown,
+}
+
+impl EncoderFamily {
+    /// Stable canonical spelling matching calibrated routing categories.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LibjpegTurbo => "LibjpegTurbo",
+            Self::ImageMagick => "ImageMagick",
+            Self::IjgFamily => "IjgFamily",
+            Self::Mozjpeg => "Mozjpeg",
+            Self::CjpegliYcbcr => "CjpegliYcbcr",
+            Self::CjpegliXyb => "CjpegliXyb",
+            Self::Photoshop => "Photoshop",
+            Self::WindowsImaging => "WindowsImaging",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    /// Parse from a canonical variant name (unknown names fall back to [`Self::Unknown`]).
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "LibjpegTurbo" => Self::LibjpegTurbo,
+            "ImageMagick" => Self::ImageMagick,
+            "IjgFamily" => Self::IjgFamily,
+            "Mozjpeg" => Self::Mozjpeg,
+            "CjpegliYcbcr" | "Cjpegli" => Self::CjpegliYcbcr,
+            "CjpegliXyb" => Self::CjpegliXyb,
+            "Photoshop" => Self::Photoshop,
+            "WindowsImaging" => Self::WindowsImaging,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// True for adaptive-quantization cjpegli/zenjpeg families (`CjpegliYcbcr`, `CjpegliXyb`).
+    #[must_use]
+    pub const fn is_cjpegli(self) -> bool {
+        matches!(self, Self::CjpegliYcbcr | Self::CjpegliXyb)
+    }
+
+    /// True for families measured to quantize via plain round-to-nearest.
+    #[must_use]
+    pub const fn is_round_to_nearest(self) -> bool {
+        matches!(
+            self,
+            Self::LibjpegTurbo
+                | Self::IjgFamily
+                | Self::ImageMagick
+                | Self::WindowsImaging
+                | Self::Photoshop
+        )
     }
 }
-impl fmt::Debug for Category {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+
+/// Codec-independent quality scale reported by the JPEG probe.
+///
+/// Mirrors `zenjpeg::detect::QualityScale` as a zero-allocation `Copy` enum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum QualityScale {
+    /// IJG quality 1..=100 (standard JPEG scale).
+    IjgQuality,
+    /// mozjpeg quality 1..=100 (Robidoux preset).
+    MozjpegQuality,
+    /// Butteraugli distance (lower is higher fidelity; 1.0 ≈ visually lossless).
+    ButteraugliDistance,
+    /// Windows GDI+ / WIC quality 1..=100.
+    WindowsQuality,
+    /// Unrecognised or absent quality scale.
+    #[default]
+    Unknown,
+}
+
+impl QualityScale {
+    /// Stable canonical spelling matching calibrated routing categories.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IjgQuality => "IjgQuality",
+            Self::MozjpegQuality => "MozjpegQuality",
+            Self::ButteraugliDistance => "ButteraugliDistance",
+            Self::WindowsQuality => "WindowsQuality",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    /// Parse from a canonical variant name (unknown names fall back to [`Self::Unknown`]).
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "IjgQuality" => Self::IjgQuality,
+            "MozjpegQuality" => Self::MozjpegQuality,
+            "ButteraugliDistance" => Self::ButteraugliDistance,
+            "WindowsQuality" => Self::WindowsQuality,
+            _ => Self::Unknown,
+        }
     }
 }
+
+/// Codec-independent chroma subsampling geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Subsampling {
+    /// 4:4:4 — full chroma resolution.
+    S444,
+    /// 4:2:2 — horizontally subsampled chroma.
+    S422,
+    /// 4:2:0 — horizontally and vertically subsampled chroma.
+    S420,
+    /// 4:4:0 — vertically subsampled chroma.
+    S440,
+    /// Single-component grayscale.
+    Gray,
+    /// Exotic or unspecified sampling geometry.
+    #[default]
+    Other,
+}
+
+impl Subsampling {
+    /// Stable canonical spelling matching probe identifiers.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::S444 => "S444",
+            Self::S422 => "S422",
+            Self::S420 => "S420",
+            Self::S440 => "S440",
+            Self::Gray => "Gray",
+            Self::Other => "Other",
+        }
+    }
+
+    /// Parse from a canonical variant name (unknown names fall back to [`Self::Other`]).
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "S444" => Self::S444,
+            "S422" => Self::S422,
+            "S420" => Self::S420,
+            "S440" => Self::S440,
+            "Gray" => Self::Gray,
+            _ => Self::Other,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Dimensions {
     pub width: u32,
     pub height: u32,
 }
-#[derive(Clone, Debug)]
+
+#[derive(Clone, Copy, Debug)]
 pub struct Quality {
     pub value: f32,
-    pub scale: Category,
+    pub scale: QualityScale,
 }
+
 /// Codec fingerprint after applying any authenticated encoder metadata.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct JpegInfo {
     pub dimensions: Dimensions,
-    pub encoder: Category,
-    pub subsampling: Category,
+    pub encoder: EncoderFamily,
+    pub subsampling: Subsampling,
     pub quality: Quality,
     pub num_components: u8,
     pub recorded: bool,
@@ -189,15 +352,13 @@ impl<'a> Coefficients<'a> {
     #[must_use]
     pub fn quant_table_zigzag(&self, idx: u8) -> Option<[u16; 64]> {
         let qt = self.quant_table_natural(idx)?;
-        Some(std::array::from_fn(|k| {
-            qt[zensr_micro::consist::ZIGZAG_TO_NATURAL[k]]
-        }))
+        Some(std::array::from_fn(|k| qt[ZIGZAG_TO_NATURAL[k]]))
     }
 }
 
 /// Stack-borrowed view of up to 4 JPEG component coefficient planes and DQT
 /// tables, avoiding the per-call `Vec` allocation of [`Coefficients`] on warm
-/// [`RepairWorkspace`](crate::api::RepairWorkspace) execution paths.
+/// workspace execution paths.
 #[derive(Clone, Copy, Debug)]
 pub struct CoefficientsView<'a> {
     components: [Option<Component<'a>>; 4],
@@ -277,9 +438,7 @@ impl<'a> CoefficientsView<'a> {
     #[must_use]
     pub fn quant_table_zigzag(&self, idx: u8) -> Option<[u16; 64]> {
         let qt = self.quant_table_natural(idx)?;
-        Some(std::array::from_fn(|k| {
-            qt[zensr_micro::consist::ZIGZAG_TO_NATURAL[k]]
-        }))
+        Some(std::array::from_fn(|k| qt[ZIGZAG_TO_NATURAL[k]]))
     }
 }
 
@@ -291,6 +450,7 @@ pub struct EncodedRgb8<'a> {
     pub height: u32,
     pub stride: usize,
 }
+
 impl<'a> EncodedRgb8<'a> {
     /// Construct a tightly packed (`stride = width * 3`) RGB8 view, validating
     /// dimensions and slice length.
@@ -344,7 +504,6 @@ impl<'a> EncodedRgb8<'a> {
     /// Note that `zensr` operates in the JPEG's coding RGB space before ICC
     /// conversion; any colorimetry attached to `view` is the caller/codec's
     /// responsibility to preserve across restoration.
-    #[cfg(feature = "zenpixels")]
     pub fn from_pixel_view(view: zenpixels::PixelView<'a>) -> Result<Self, &'static str> {
         if view.format().layout() != zenpixels::SampleLayout::RGB8 {
             return Err("EncodedRgb8 requires an 8-bit 3-channel RGB PixelView");
@@ -361,7 +520,6 @@ impl<'a> EncodedRgb8<'a> {
     }
 }
 
-#[cfg(feature = "zenpixels")]
 impl<'a> TryFrom<zenpixels::PixelView<'a>> for EncodedRgb8<'a> {
     type Error = &'static str;
 
@@ -374,7 +532,6 @@ impl<'a> TryFrom<zenpixels::PixelView<'a>> for EncodedRgb8<'a> {
 /// [`CODING_RGB8`] (`ColorSpace::Untagged`), reflecting that [`EncodedRgb8`]
 /// holds coding-space RGB samples prior to ICC conversion rather than
 /// guaranteed sRGB.
-#[cfg(feature = "zenpixels")]
 impl<'a> TryFrom<EncodedRgb8<'a>> for zenpixels::PixelView<'a> {
     type Error = At<zenpixels::BufferError>;
 
@@ -388,11 +545,13 @@ pub enum DecodeMode {
     Plain,
     Deblocked,
 }
+
 #[derive(Clone, Copy, Debug)]
 pub struct Needs {
     pub pixels: Option<DecodeMode>,
     pub coefficients: bool,
 }
+
 /// The codec owns parsing, allocation limits and decoding. The engine owns all repair policy.
 pub trait Source {
     fn info(&self) -> &JpegInfo;

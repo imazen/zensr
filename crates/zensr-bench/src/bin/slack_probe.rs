@@ -15,8 +15,8 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use zensr::micro::consist::{rgb_to_ycbcr_planes, ZIGZAG_TO_NATURAL};
 use zensr_bench::*;
-use zensr_micro::consist::{rgb_to_ycbcr_planes, ZIGZAG_TO_NATURAL};
 
 const QS: &[u32] = &[8, 35, 75, 92];
 const ENCODERS: &[&str] = &["turbo", "mozjpeg", "jpegli", "zenjpeg"];

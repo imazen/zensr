@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_core::internal::anyhow;
-use zensr_micro::adopted::AdoptedModel;
+use zensr::micro::adopted::AdoptedModel;
 pub(crate) const ARMS: [&str; 9] = [
     "native",
     "float",

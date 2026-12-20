@@ -1,14 +1,21 @@
 //! Versioned, weight-bound runtime model files. See docs/MODEL_CONTAINER.md.
 use crate::api::{Budget, Content, Restorer};
 use crate::{AdoptedModel, GuardConfig, ModelSpace, ProjectionConfig};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"ZSRMODEL";
+const FORMAT_VERSION: u32 = 2;
 const LIMIT: usize = 64 * 1024 * 1024;
-const HEADER: usize = 64;
+const HEADER: usize = 48;
+
+fn xxh3_128_parts(a: &[u8], b: &[u8]) -> [u8; 16] {
+    let mut h = zenhash::Xxh3::new();
+    h.update(a);
+    h.update(b);
+    h.digest128().to_le_bytes()
+}
 
 /// A model, its input interpretation and its weight-bound runtime policy.
 ///
@@ -29,7 +36,7 @@ impl ModelBundle {
             return Err("invalid model container header or size".into());
         }
         let mut header = Reader(&bytes[8..32]);
-        if header.u32()? != 1 {
+        if header.u32()? != FORMAT_VERSION {
             return Err("unsupported model container version".into());
         }
         let meta_len = header.u32()? as usize;
@@ -42,10 +49,7 @@ impl ModelBundle {
         if total != Some(bytes.len()) || meta_len > 4096 || policy_len > 64 * 1024 {
             return Err("invalid model container section lengths".into());
         }
-        let mut digest = Sha256::new();
-        digest.update(&bytes[..32]);
-        digest.update(&bytes[HEADER..]);
-        if digest.finalize().as_slice() != &bytes[32..HEADER] {
+        if xxh3_128_parts(&bytes[..32], &bytes[HEADER..]) != bytes[32..HEADER] {
             return Err("model container checksum mismatch".into());
         }
         let (meta_bytes, rest) = bytes[HEADER..].split_at(meta_len);
@@ -96,7 +100,7 @@ impl ModelBundle {
         }
         let policy = RuntimePolicy::read(policy_bytes, meta_bytes, weights)?;
         let raw = if encoding == 1 {
-            zensr_micro::decode_all_f16(weights)
+            zensr::decode_all_f16(weights)
         } else {
             weights
                 .as_chunks::<4>()
@@ -227,11 +231,8 @@ impl RuntimePolicy {
         {
             return Err("invalid runtime policy bounds".into());
         }
-        let bound: [u8; 32] = r.take(32)?.try_into().unwrap();
-        let mut model_identity = Sha256::new();
-        model_identity.update(metadata);
-        model_identity.update(weights);
-        if mode != 0 && bound.as_slice() != model_identity.finalize().as_slice() {
+        let bound: [u8; 16] = r.take(16)?.try_into().unwrap();
+        if mode != 0 && bound != xxh3_128_parts(metadata, weights) {
             return Err(
                 "routing calibration belongs to different model metadata or weights".into(),
             );
@@ -262,9 +263,11 @@ impl RuntimePolicy {
             if !cfg!(feature = "chooser") {
                 return Err("model router requires chooser support".into());
             }
-            let schema = r.take(32)?;
+            let schema = r.take(16)?;
             #[cfg(feature = "chooser")]
-            if schema != Sha256::digest(include_bytes!("decoded_router_features.rs")).as_slice() {
+            if schema
+                != zenhash::xxh3_128(include_bytes!("decoded_router_features.rs")).to_le_bytes()
+            {
                 return Err("unsupported decoded feature schema".into());
             }
             #[cfg(not(feature = "chooser"))]

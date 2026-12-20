@@ -7,7 +7,7 @@ use std::{
     io::{self, BufRead, Read, Write},
     path::Path,
 };
-use zensr_micro::{SpanfModel, adopted::AdoptedModel};
+use zensr::micro::{SpanfModel, adopted::AdoptedModel};
 use zensr_zenjpeg::api::{Budget, Outcome, Restorer};
 
 fn bytes(values: &[f32]) -> Vec<u8> {
@@ -64,7 +64,7 @@ pub(super) fn run(args: &[String]) {
     let spanf_bytes = fs::read(&args[3]).unwrap();
     let artifacts = Path::new(&args[4]);
     let canon =
-        AdoptedModel::load_compact(&zensr_micro::decode_all_f16(&canon_bytes), 24, 8, 1).unwrap();
+        AdoptedModel::load_compact(&zensr::micro::decode_all_f16(&canon_bytes), 24, 8, 1).unwrap();
     let restorer = Restorer::new().with_tier(Budget::Realtime, canon);
     let spanf = SpanfModel::from_f16_bytes(&spanf_bytes).unwrap();
     let stdin = io::stdin();
@@ -114,9 +114,9 @@ pub(super) fn run(args: &[String]) {
                 let applied = routing["applied"].as_bool().unwrap();
                 let preview = rgb8(&repaired, w / 4, h / 4);
                 routing["preview"] = json!({"rgb8_sha256":hash(&preview),"png":retain_png(imgref::ImgRef::new(preview.as_rgb(),w/4,h/4),artifacts)});
-                let direct = zensr_micro::spanf_x4_tiled(&spanf, &low, h / 4, w / 4, 1, 0);
+                let direct = zensr::micro::spanf_x4_tiled(&spanf, &low, h / 4, w / 4, 1, 0);
                 let restored = if applied {
-                    zensr_micro::spanf_x4_tiled(&spanf, &repaired, h / 4, w / 4, 1, 0)
+                    zensr::micro::spanf_x4_tiled(&spanf, &repaired, h / 4, w / 4, 1, 0)
                 } else {
                     direct.clone()
                 };

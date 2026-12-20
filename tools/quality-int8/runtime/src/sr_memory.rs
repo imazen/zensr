@@ -7,7 +7,7 @@ use std::sync::{
 use std::{fs, hint::black_box, time::Instant};
 use tract_onnx::prelude::TractResult;
 use tract_onnx::tract_core::internal::{anyhow, ensure};
-use zensr_micro::{SpanfModel, spanf_x4_tiled};
+use zensr::micro::{SpanfModel, spanf_x4_tiled};
 
 fn store(value: f32, dst: &mut [u8], bits: usize) {
     let max = if bits == 8 { 255.0 } else { 65535.0 };
@@ -176,7 +176,7 @@ mod tests {
     }
     #[test]
     fn completed_tiles_match_float_conversion_with_stride_and_odd_edges() {
-        let raw: Vec<f32> = (0..zensr_micro::TOTAL_FLOATS)
+        let raw: Vec<f32> = (0..zensr::micro::TOTAL_FLOATS)
             .map(|i| ((i * 97 % 251) as f32 / 251.0 - 0.5) * 0.015)
             .collect();
         let model = SpanfModel::new(raw).unwrap();

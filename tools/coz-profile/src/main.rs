@@ -3,7 +3,7 @@
 
 use std::hint::black_box;
 use std::io::{BufWriter, Write};
-use zensr_micro::adopted::AdoptedModel;
+use zensr::micro::adopted::AdoptedModel;
 
 fn number(text: Option<String>, name: &str) -> usize {
     text.unwrap_or_else(|| panic!("missing {name}"))
@@ -133,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("output size overflow");
     let bytes = std::fs::read(weights)?;
     assert!(bytes.len().is_multiple_of(2), "truncated f16 weights");
-    let raw = zensr_micro::decode_all_f16(&bytes);
+    let raw = zensr::micro::decode_all_f16(&bytes);
     let model = if span {
         AdoptedModel::load_span48(&raw, scale)?
     } else {

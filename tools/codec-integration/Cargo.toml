@@ -7,7 +7,6 @@ publish = false
 [dependencies]
 zenjpeg = { git = "https://github.com/imazen/zenjpeg", rev = "d566cba713522689c4940da7d24caeb09b01d05c", features = ["restoration", "moxcms"] }
 zensr = { git = "https://github.com/imazen/zensr", rev = "0bb29cf63a4ab8fa8864994acc659e61c890c5e6" }
-zensr-micro = { path = "../../crates/zensr-micro", default-features = false, features = ["canon4"] }
 legacy = { package = "zensr-zenjpeg", path = "../../crates/zensr-zenjpeg" }
 enough = "0.4.4"
 serde_json = "1.0.149"

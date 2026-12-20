@@ -902,11 +902,11 @@ mod tests {
             std::env::var("ZENSR_ROUTER_JPEG_REPLAY").expect("caller must supply JPEG replay");
         let text = std::fs::read_to_string(path).unwrap();
         let mut count = 0;
-        let weights = zensr_micro::decode_all_f16(include_bytes!(
+        let weights = zensr::micro::decode_all_f16(include_bytes!(
             "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
         ));
         let model =
-            || zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
+            || zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
         let reference = model();
         let restorer = crate::api::Restorer::new().with_tier(crate::api::Budget::Realtime, model());
         let (mut restored_checked, mut skipped_checked) = (false, false);

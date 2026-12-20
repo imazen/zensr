@@ -10,7 +10,7 @@ use std::{
     fs,
     io::{self, BufRead, Read, Write},
 };
-use zensr_micro::adopted::AdoptedModel;
+use zensr::micro::adopted::AdoptedModel;
 use zensr_zenjpeg::RestoreConfig;
 
 struct Context {
@@ -61,7 +61,7 @@ fn reply(out: &mut impl Write, value: &Value) {
 
 fn main() {
     let weights = fs::read(std::env::args().nth(1).expect("quality-model f16 path")).unwrap();
-    let expanded = zensr_micro::decode_all_f16(&weights);
+    let expanded = zensr::micro::decode_all_f16(&weights);
     let expanded_bytes: Vec<u8> = expanded.iter().flat_map(|v| v.to_le_bytes()).collect();
     let model = AdoptedModel::load_compact(&expanded, 64, 16, 1).unwrap();
     let stdin = io::stdin();

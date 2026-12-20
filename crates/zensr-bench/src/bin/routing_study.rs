@@ -321,11 +321,11 @@ fn main() {
         version_text.push_str(&format!("{name}\t{qualified}\n"));
     }
     fs::write(root.join("FEATURES.tsv"), version_text).unwrap();
-    let weights = zensr_micro::decode_all_f16(&weights);
-    let model = zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
+    let weights = zensr::micro::decode_all_f16(&weights);
+    let model = zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
     let restorer = zensr_zenjpeg::api::Restorer::new().with_tier(
         zensr_zenjpeg::api::Budget::Quality,
-        zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap(),
+        zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap(),
     );
     let rows: Vec<Vec<&str>> = manifest
         .lines()

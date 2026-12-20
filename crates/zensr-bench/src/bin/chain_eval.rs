@@ -17,8 +17,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use zensr::micro::guards::{guarded_merge, GuardConfig};
 use zensr_bench::*;
-use zensr_micro::guards::{guarded_merge, GuardConfig};
 use zensr_zenjpeg::{restore_jpeg, RestoreConfig};
 
 fn encode_turbo(img: &Rgb8Img, q: u32, td: &Path) -> Vec<u8> {
@@ -50,7 +50,7 @@ fn encode_turbo(img: &Rgb8Img, q: u32, td: &Path) -> Vec<u8> {
     std::fs::read(&jpg).unwrap()
 }
 
-fn sr_x2(m: &zensr_micro::adopted::AdoptedModel, lr: &Rgb8Img, threads: usize) -> Rgb8Img {
+fn sr_x2(m: &zensr::micro::adopted::AdoptedModel, lr: &Rgb8Img, threads: usize) -> Rgb8Img {
     let lp = to_planar_f32(lr);
     let mut up = m.upscale_tiled(&lp, lr.h, lr.w, threads, 0);
     guarded_merge(&mut up, &lp, lr.h, lr.w, m.scale, &GuardConfig::default());
@@ -58,7 +58,7 @@ fn sr_x2(m: &zensr_micro::adopted::AdoptedModel, lr: &Rgb8Img, threads: usize) -
 }
 
 fn sr_x2_planes(
-    m: &zensr_micro::adopted::AdoptedModel,
+    m: &zensr::micro::adopted::AdoptedModel,
     planes: &[f32],
     w: usize,
     h: usize,

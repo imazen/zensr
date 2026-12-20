@@ -1,5 +1,28 @@
 # Restoration dependency chain
 
+## Current `zensr` crate (subsumes `zensr::micro`, all features default-off)
+
+Reproduce with:
+
+```sh
+cargo tree --locked -p zensr --no-default-features --features fast-jpeg-restoration -e normal
+cargo tree --locked -p zensr --no-default-features --features fast-jpeg-restoration,model-loader -e normal
+cargo tree --locked -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration -e normal
+```
+
+- `fast-jpeg-restoration` (`jpeg-restoration-core` + 86 KiB embedded weights):
+  depends only on `archmage`, `magetypes`, `how-far` (`enough`), `whereat`, and
+  `zenpixels 0.6.0` (0 new crates beyond `zenjpeg 0.9.1`).
+- `model-loader`: adds `zenhash 0.1.0` (`xxh3`, depends only on `archmage` and
+  `whereat`) for `.zensr` v2 XXH3-128 verification; `sha2` is no longer in the
+  workspace dependency graph.
+- `smart-jpeg-restoration`: opts into `zenanalyze 0.2.0` + `zenanalyze-api 0.1.1`
+  for `Routing::Smart` and `chooser`.
+- `upscale-core`: adds `bytemuck` (already in `zenpixels`) for ×2/×4 SR and
+  `zenpixels` SR bridges.
+
+## Historical compatibility tree (2026-11-05 snapshot)
+
 Resolved from `Cargo.lock`, with default features checked on 2026-11-05. Reproduce with:
 
 ```sh

@@ -9,8 +9,8 @@ use zensr::api::{
     Routing, SkipReason, WorkspaceOutcome,
 };
 use zensr::source::{
-    Category, Coefficients, CoefficientsView, Component, DecodeMode, Dimensions, EncodedRgb8,
-    JpegDctBlocks, JpegInfo, Needs, Quality, Source,
+    Coefficients, CoefficientsView, Component, DecodeMode, Dimensions, EncodedRgb8, EncoderFamily,
+    JpegDctBlocks, JpegInfo, Needs, Quality, QualityScale, Source, Subsampling,
 };
 use zensr::{AdoptedModel, RestoreError};
 
@@ -155,11 +155,11 @@ impl MockJpegSource {
         Self {
             info: JpegInfo {
                 dimensions: Dimensions { width, height },
-                encoder: Category(encoder.to_owned()),
-                subsampling: Category(subsampling.to_owned()),
+                encoder: EncoderFamily::from_name(encoder),
+                subsampling: Subsampling::from_name(subsampling),
                 quality: Quality {
                     value: quality,
-                    scale: Category(scale.to_owned()),
+                    scale: QualityScale::from_name(scale),
                 },
                 num_components: 3,
                 recorded,
@@ -382,38 +382,38 @@ fn repair_workspace_is_bit_exact_and_zero_alloc_across_outcomes() {
         }
         let oracle_model = load_canon4();
         let mut sr = oracle_model.upscale_tiled(&rgb, h, w, 1, 0);
-        zensr_micro::guards::guarded_merge(&mut sr, &rgb, h, w, 1, &zensr::GuardConfig::default());
+        zensr::micro::guards::guarded_merge(&mut sr, &rgb, h, w, 1, &zensr::GuardConfig::default());
         let (mut y_p, mut cb_p, mut cr_p) = (vec![0.0; plane], vec![0.0; plane], vec![0.0; plane]);
-        zensr_micro::consist::rgb_to_ycbcr_planes(&sr, plane, &mut y_p, &mut cb_p, &mut cr_p);
+        zensr::micro::consist::rgb_to_ycbcr_planes(&sr, plane, &mut y_p, &mut cb_p, &mut cr_p);
         let coeffs = src_ref.coefficients().unwrap();
         let pcfg = zensr::ProjectionConfig::with_slack_q(zensr::slack_for(src_ref.info()))
             .with_slack_abs(zensr::slack_abs_for(src_ref.info()));
-        let cv_y = zensr_micro::consist::CoeffView {
+        let cv_y = zensr::micro::consist::CoeffView {
             coeffs: coeffs.components[0].coeffs,
             blocks_wide: coeffs.components[0].blocks_wide,
             blocks_high: coeffs.components[0].blocks_high,
-            order: zensr_micro::consist::CoeffOrder::Zigzag,
+            order: zensr::micro::consist::CoeffOrder::Zigzag,
             quant: coeffs.quant_table_natural(0).unwrap(),
         };
-        let cv_cb = zensr_micro::consist::CoeffView {
+        let cv_cb = zensr::micro::consist::CoeffView {
             coeffs: coeffs.components[1].coeffs,
             blocks_wide: coeffs.components[1].blocks_wide,
             blocks_high: coeffs.components[1].blocks_high,
-            order: zensr_micro::consist::CoeffOrder::Zigzag,
+            order: zensr::micro::consist::CoeffOrder::Zigzag,
             quant: coeffs.quant_table_natural(1).unwrap(),
         };
-        let cv_cr = zensr_micro::consist::CoeffView {
+        let cv_cr = zensr::micro::consist::CoeffView {
             coeffs: coeffs.components[2].coeffs,
             blocks_wide: coeffs.components[2].blocks_wide,
             blocks_high: coeffs.components[2].blocks_high,
-            order: zensr_micro::consist::CoeffOrder::Zigzag,
+            order: zensr::micro::consist::CoeffOrder::Zigzag,
             quant: coeffs.quant_table_natural(1).unwrap(),
         };
-        zensr_micro::consist::project_plane(&mut y_p, w, h, &cv_y, &pcfg);
-        zensr_micro::consist::project_chroma_420(&mut cb_p, w, h, &cv_cb, &pcfg);
-        zensr_micro::consist::project_chroma_420(&mut cr_p, w, h, &cv_cr, &pcfg);
+        zensr::micro::consist::project_plane(&mut y_p, w, h, &cv_y, &pcfg);
+        zensr::micro::consist::project_chroma_420(&mut cb_p, w, h, &cv_cb, &pcfg);
+        zensr::micro::consist::project_chroma_420(&mut cr_p, w, h, &cv_cr, &pcfg);
         let mut out_rgb = vec![0.0f32; 3 * plane];
-        zensr_micro::consist::ycbcr_to_rgb_planes(&y_p, &cb_p, &cr_p, &mut out_rgb, plane);
+        zensr::micro::consist::ycbcr_to_rgb_planes(&y_p, &cb_p, &cr_p, &mut out_rgb, plane);
         out_rgb
     };
     let ref_out = restorer
@@ -683,7 +683,6 @@ fn cooperative_how_far_cancellation_stops_cleanly_with_trace() {
     ));
 }
 
-#[cfg(feature = "zenpixels")]
 #[test]
 fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
     if test_process::run_in_child("zenpixels_input_and_output_bridges_are_strided_and_zero_alloc") {
@@ -776,5 +775,44 @@ fn zenpixels_input_and_output_bridges_are_strided_and_zero_alloc() {
     let exp_f32_view = owned_f32.as_view();
     for y in 0..h {
         assert_eq!(got_f32_view.row(y), exp_f32_view.row(y));
+    }
+}
+
+#[cfg(feature = "fast-jpeg-restoration")]
+#[test]
+fn fast_jpeg_embedded_matches_loaded_weights_and_default_routing_is_additive() {
+    let embedded = Restorer::fast_jpeg();
+    let loaded = Restorer::new().with_tier(Budget::Realtime, load_canon4());
+    let mut src_a =
+        MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
+    let mut src_b =
+        MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
+    // Omitted `.routing(...)` must ALWAYS match explicit `Routing::Auto { min_gain: 0.25 }`,
+    // even when `smart-jpeg-restoration` is compiled in (strict feature additivity).
+    let default_out = embedded.restore(&mut src_a).threads(1).run().unwrap();
+    let auto_out = loaded
+        .restore(&mut src_b)
+        .routing(Routing::Auto { min_gain: 0.25 })
+        .threads(1)
+        .run()
+        .unwrap();
+    assert_bits_eq(
+        default_out.pixels().planes(),
+        auto_out.pixels().planes(),
+        "fast_jpeg default routing vs explicit Auto(0.25)",
+    );
+
+    #[cfg(feature = "smart-jpeg-restoration")]
+    {
+        let mut src_c =
+            MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
+        let smart_out = embedded
+            .restore(&mut src_c)
+            .smart_routing()
+            .threads(1)
+            .run()
+            .unwrap();
+        assert_eq!(smart_out.pixels().width(), 37);
+        assert_eq!(smart_out.pixels().height(), 29);
     }
 }

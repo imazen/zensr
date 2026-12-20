@@ -491,8 +491,8 @@ pub fn read_f32_file(p: &std::path::Path) -> Vec<f32> {
 }
 
 /// Load an adopted model dir (models/adopted/<dir>) via its meta.json.
-pub fn load_adopted(dir: &str) -> Option<zensr_micro::adopted::AdoptedModel> {
-    use zensr_micro::adopted::AdoptedModel;
+pub fn load_adopted(dir: &str) -> Option<zensr::micro::adopted::AdoptedModel> {
+    use zensr::micro::adopted::AdoptedModel;
     let d = std::path::PathBuf::from("models/adopted").join(dir);
     let meta = std::fs::read_to_string(d.join("meta.json")).ok()?;
     let f = |k: &str| -> String {
@@ -512,7 +512,7 @@ pub fn load_adopted(dir: &str) -> Option<zensr_micro::adopted::AdoptedModel> {
         && meta.contains("\"f16_goldens\"")
         && std::env::var("ZENSR_LOAD_F32").is_err()
     {
-        zensr_micro::decode_all_f16(&std::fs::read(&f16p).ok()?)
+        zensr::micro::decode_all_f16(&std::fs::read(&f16p).ok()?)
     } else {
         read_f32_file(&d.join("weights.raw"))
     };
@@ -526,7 +526,7 @@ pub fn load_adopted(dir: &str) -> Option<zensr_micro::adopted::AdoptedModel> {
         _ => return None,
     };
     if f("space") == "ycbcr" {
-        m.set_space(zensr_micro::adopted::ModelSpace::Ycbcr);
+        m.set_space(zensr::micro::adopted::ModelSpace::Ycbcr);
     }
     Some(m)
 }
@@ -562,12 +562,12 @@ pub fn turbo_jpeg(img: &Rgb8Img, q: u32) -> Rgb8Img {
 }
 
 pub fn run_guarded(
-    m: &zensr_micro::adopted::AdoptedModel,
+    m: &zensr::micro::adopted::AdoptedModel,
     lr: &Rgb8Img,
     threads: usize,
     guard: bool,
 ) -> Rgb8Img {
-    use zensr_micro::guards::{guarded_merge, GuardConfig};
+    use zensr::micro::guards::{guarded_merge, GuardConfig};
     let lp = to_planar_f32(lr);
     let mut sr = m.upscale_tiled(&lp, lr.h, lr.w, threads, 0);
     if guard {

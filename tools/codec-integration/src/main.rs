@@ -7,7 +7,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("codec-integration input-manifest.json output.json".into());
     }
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&args[1])?)?;
-    let weights = zensr_micro::decode_all_f16(zensr_micro::canon4::WEIGHTS_F16);
+    let weights = zensr::decode_all_f16(include_bytes!(
+        "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
+    ));
     let old = legacy::api::Restorer::new().with_tier(
         legacy::api::Budget::Realtime,
         legacy::AdoptedModel::load_compact(&weights, 24, 8, 1)?,

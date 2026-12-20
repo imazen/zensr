@@ -14,7 +14,7 @@ use std::{
     io::{self, BufRead, Read, Write},
     path::Path,
 };
-use zensr_micro::adopted::AdoptedModel;
+use zensr::micro::adopted::AdoptedModel;
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap()
@@ -194,7 +194,7 @@ fn main() {
     );
     let artifacts = Path::new(&args[3]);
     let span_bytes = fs::read(&args[2]).unwrap();
-    let span = AdoptedModel::load_span48(&zensr_micro::decode_all_f16(&span_bytes), 4).unwrap();
+    let span = AdoptedModel::load_span48(&zensr::micro::decode_all_f16(&span_bytes), 4).unwrap();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();

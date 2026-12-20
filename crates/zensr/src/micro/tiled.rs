@@ -11,12 +11,12 @@
 //! mutex (paste is a ~ms memcpy vs ~200ms tile compute).
 #![allow(clippy::too_many_arguments)]
 
-use crate::simd::forward_dispatch;
-use crate::{Scratch, SpanfModel};
+use super::simd::forward_dispatch;
+use super::spanf::{Scratch, SpanfModel};
 use how_far::{NoPulse, ProgressExt, Pulse, StopReason};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use whereat::{at, At};
+use whereat::{At, at};
 
 /// Receptive-field radius of the whole net (16 chained 3x3 convs).
 pub const HALO: usize = 16;

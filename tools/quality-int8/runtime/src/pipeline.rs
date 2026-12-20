@@ -1,6 +1,6 @@
 //! Shared, unchanged quality-study decoding, RGB8 conversion and projection.
 use sha2::{Digest, Sha256};
-use zensr_micro::{consist::*, guards::guarded_merge};
+use zensr::micro::{consist::*, guards::guarded_merge};
 use zensr_zenjpeg::{ProjectionConfig, RestoreConfig};
 
 pub(crate) fn hash(b: &[u8]) -> String {

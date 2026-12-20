@@ -3,7 +3,7 @@
 //!
 //! Tracks: x2 (A2 fast-photo, E realtime-distill), x4 (A4 fast, B quality
 //! wdn-blend, D anime), x1 repair (C = 2x-restore then box-down).
-//! All systems run GUARDED (zensr_micro::guards). Baselines: bilinear,
+//! All systems run GUARDED (zensr::micro::guards). Baselines: bilinear,
 //! catmullrom, lanczos. Stats per (system, subcorpus, degradation):
 //! median + p10 ssim2/psnr/butteraugli + worse-than-lanczos rate.
 //!
@@ -12,9 +12,9 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use zensr::micro::adopted::AdoptedModel;
+use zensr::micro::guards::{guarded_merge, GuardConfig};
 use zensr_bench::*;
-use zensr_micro::adopted::AdoptedModel;
-use zensr_micro::guards::{guarded_merge, GuardConfig};
 
 /// Lerp two compact weight sets (wdn severity blend).
 fn lerp_compact(a: &[f32], b: &[f32], t: f32, nf: usize, nc: usize, s: usize) -> AdoptedModel {
@@ -26,9 +26,9 @@ fn lerp_compact(a: &[f32], b: &[f32], t: f32, nf: usize, nc: usize, s: usize) ->
     AdoptedModel::load_compact(&mixed, nf, nc, s).unwrap()
 }
 
-fn run_guarded_spanf(m: &zensr_micro::SpanfModel, lr: &Rgb8Img, threads: usize) -> Rgb8Img {
+fn run_guarded_spanf(m: &zensr::micro::SpanfModel, lr: &Rgb8Img, threads: usize) -> Rgb8Img {
     let lp = to_planar_f32(lr);
-    let mut sr = zensr_micro::tiled::spanf_x4_tiled(m, &lp, lr.h, lr.w, threads, 0);
+    let mut sr = zensr::micro::tiled::spanf_x4_tiled(m, &lp, lr.h, lr.w, threads, 0);
     guarded_merge(&mut sr, &lp, lr.h, lr.w, 4, &GuardConfig::default());
     planar_to_rgb8(&sr, lr.w * 4, lr.h * 4)
 }
@@ -76,7 +76,7 @@ fn main() {
     ));
     let rt = load_adopted("rt_distill_2x"); // may not exist yet (training)
     let spanf =
-        zensr_micro::SpanfModel::new(read_f32_file(&PathBuf::from("models/spanf_weights.raw")))
+        zensr::micro::SpanfModel::new(read_f32_file(&PathBuf::from("models/spanf_weights.raw")))
             .expect("spanf");
     // wdn severity blends keyed by degradation level
     let b_for = |deg: &str| -> AdoptedModel {

@@ -420,8 +420,8 @@ impl Default for Routing {
 /// quietly serving 84 KB weights to a caller who asked for the 1.16 MB tier
 /// would misreport quality with no way to notice.
 pub struct Restorer {
-    realtime: Option<zensr_micro::adopted::AdoptedModel>,
-    quality: Option<zensr_micro::adopted::AdoptedModel>,
+    realtime: Option<zensr::micro::adopted::AdoptedModel>,
+    quality: Option<zensr::micro::adopted::AdoptedModel>,
     realtime_policy: Option<std::sync::Arc<crate::model_file::RuntimePolicy>>,
     quality_policy: Option<std::sync::Arc<crate::model_file::RuntimePolicy>>,
     default_budget: Budget,
@@ -443,7 +443,7 @@ impl Restorer {
     /// Load weights for a tier. Which tier a set of weights belongs to is the
     /// caller's to track; it is not derivable from the bytes.
     #[must_use]
-    pub fn with_tier(mut self, tier: Budget, model: zensr_micro::adopted::AdoptedModel) -> Self {
+    pub fn with_tier(mut self, tier: Budget, model: zensr::micro::adopted::AdoptedModel) -> Self {
         match tier {
             Budget::Realtime => {
                 self.realtime = Some(model);
@@ -478,7 +478,7 @@ impl Restorer {
         }
     }
 
-    fn tier(&self, b: Budget) -> Option<&zensr_micro::adopted::AdoptedModel> {
+    fn tier(&self, b: Budget) -> Option<&zensr::micro::adopted::AdoptedModel> {
         match b {
             Budget::Realtime => self.realtime.as_ref(),
             Budget::Quality => self.quality.as_ref(),
@@ -787,10 +787,10 @@ mod tests {
     #[cfg(feature = "chooser")]
     #[test]
     fn opaque_metadata_preserves_default_pixels_and_decision() {
-        let weights = zensr_micro::decode_all_f16(include_bytes!(
+        let weights = zensr::micro::decode_all_f16(include_bytes!(
             "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
         ));
-        let model = zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
+        let model = zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
         let restorer = Restorer::new().with_tier(Budget::Realtime, model);
         let (w, h) = (31, 17);
         let pixels = synth(w, h);
@@ -831,11 +831,11 @@ mod tests {
     #[cfg(feature = "chooser")]
     #[test]
     fn default_decoded_router_matches_pipeline_and_preserves_overrides() {
-        let weights = zensr_micro::decode_all_f16(include_bytes!(
+        let weights = zensr::micro::decode_all_f16(include_bytes!(
             "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
         ));
         let model =
-            || zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
+            || zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
         let reference = model();
         let restorer = Restorer::new().with_tier(Budget::Realtime, model());
         // Keep debug inference bounded; release also exercises the full
@@ -933,10 +933,10 @@ mod tests {
 
     #[test]
     fn routed_out_pixels_are_the_plain_decode() {
-        let weights = zensr_micro::decode_all_f16(include_bytes!(
+        let weights = zensr::micro::decode_all_f16(include_bytes!(
             "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
         ));
-        let model = zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1)
+        let model = zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1)
             .expect("candidate model");
         let restorer = Restorer::new().with_tier(Budget::Quality, model);
         let jpg = jpeg_at(55.0, zenjpeg::encoder::ChromaSubsampling::Quarter);
@@ -965,10 +965,10 @@ mod tests {
     /// comparison. A rejected request must preserve decoded pixels exactly.
     #[test]
     fn auto_gain_boundary_controls_actual_model_execution() {
-        let weights = zensr_micro::decode_all_f16(include_bytes!(
+        let weights = zensr::micro::decode_all_f16(include_bytes!(
             "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
         ));
-        let model = zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
+        let model = zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
         let restorer = Restorer::new().with_tier(Budget::Quality, model);
         let jpg = jpeg_at(55.0, zenjpeg::encoder::ChromaSubsampling::Quarter);
         let probe = zenjpeg::detect::probe(&jpg).unwrap();
@@ -1008,10 +1008,10 @@ mod tests {
 
     #[test]
     fn unsupported_chroma_cannot_claim_full_consistency() {
-        let weights = zensr_micro::decode_all_f16(include_bytes!(
+        let weights = zensr::micro::decode_all_f16(include_bytes!(
             "../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw"
         ));
-        let model = zensr_micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
+        let model = zensr::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
         let restorer = Restorer::new().with_tier(Budget::Quality, model);
         for ss in [
             zenjpeg::encoder::ChromaSubsampling::HalfHorizontal,

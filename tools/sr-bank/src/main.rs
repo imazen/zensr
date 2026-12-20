@@ -24,7 +24,7 @@ use std::{
 };
 use zenanalyze_api::{NamedFeature, Request, Select};
 use zenresize::{Filter, PixelDescriptor, ResizeConfig, Resizer};
-use zensr_micro::{adopted::AdoptedModel, consist::*, guards::guarded_merge};
+use zensr::micro::{adopted::AdoptedModel, consist::*, guards::guarded_merge};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type ArchiveWriter = Writer<BufWriter<File>>;
 
@@ -529,7 +529,7 @@ fn main() -> Result<()> {
                 reply(&mut out, &json!({"hr":a,"lr":b}))?;
             }
             "native" => {
-                let weights = zensr_micro::decode_all_f16(&std::fs::read(text(&v, "weights"))?);
+                let weights = zensr::micro::decode_all_f16(&std::fs::read(text(&v, "weights"))?);
                 let m = AdoptedModel::load_compact(&weights, 24, 8, 1)?;
                 let mut p = vec![0.; state.input.len()];
                 m.forward(&planes(&state.input), state.h, state.w, &mut p);

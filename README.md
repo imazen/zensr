@@ -93,8 +93,10 @@ supports zoom, pan, flicker and native output tiles; 12 MP inputs are supported.
 ## Development
 
 ```sh
-cargo test --locked -p zensr -p zensr-micro -p zensr-zenjpeg
-cargo clippy --locked -p zensr -p zensr-micro -p zensr-zenjpeg --all-targets -- -D warnings
+cargo test --locked -p zensr --all-features
+cargo test --locked -p zensr-zenjpeg
+cargo clippy --locked -p zensr --all-features --all-targets -- -D warnings
+cargo clippy --locked -p zensr-zenjpeg --all-targets -- -D warnings
 ```
 
 [Documentation](docs/README.md) · [Changelog](CHANGELOG.md).

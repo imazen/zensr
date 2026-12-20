@@ -34,6 +34,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: zensr WASM SIMD128 feature matrix compiles
+        shell: bash
+        run: |
+          export RUSTFLAGS='-C target-feature=+simd128'
+          for feat in \
+            "" \
+            "jpeg-restoration-core" \
+            "fast-jpeg-restoration" \
+            "fast-jpeg-restoration,model-loader" \
+            "upscale-core"
+          do
+            cargo check --locked --target wasm32-unknown-unknown -p zensr --no-default-features --features "$feat"
+          done
       - name: Browser WASM glue compiles
         shell: bash
         run: |
@@ -71,38 +84,31 @@ jobs:
           rustc --edition 2024 --test tools/test_routing_storage.rs -o "$TMPDIR/routing-storage-tests.exe"
           "$TMPDIR/routing-storage-tests.exe"
 
-      - name: Test (default features)
-        run: cargo test -p zensr -p zensr-micro -p zensr-zenjpeg
+      - name: Test (zensr default / no features)
+        run: cargo test --locked -p zensr --no-default-features
 
-      - name: Test (no default features)
-        run: cargo test -p zensr -p zensr-micro --no-default-features
+      - name: Test (zensr jpeg-restoration-core)
+        run: cargo test --locked -p zensr --no-default-features --features jpeg-restoration-core
 
-      - name: Test (zensr zenpixels bridge)
-        run: cargo test -p zensr --features zenpixels
+      - name: Test (zensr fast-jpeg-restoration)
+        run: cargo test --locked -p zensr --no-default-features --features fast-jpeg-restoration
 
-      - name: Test (model containers without decoded routing)
-        run: cargo test --locked -p zensr-zenjpeg --no-default-features
+      - name: Test (zensr fast-jpeg-restoration + model-loader)
+        run: cargo test --locked -p zensr --no-default-features --features fast-jpeg-restoration,model-loader
 
-      # `internals` exposes the SIMD kernels and their equivalence tests — the
-      # ones that would catch a per-tier divergence, so they must actually run.
-      - name: Test (internals)
-        run: cargo test -p zensr-micro --features internals
+      - name: Test (zensr smart-jpeg-restoration + model-loader)
+        run: cargo test --locked -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration,model-loader
 
-      - name: Test (px)
-        run: cargo test -p zensr-micro --features px,internals
+      - name: Test (zensr upscale-core + internals)
+        run: cargo test --locked -p zensr --no-default-features --features upscale-core,internals
 
-      # One flag, one configuration. `chooser` pulls both zenanalyze-api (the
-      # boundary types every public chooser signature names) and zenanalyze (what
-      # `classify_rgb8` scans with when no offer was handed in), so this single
-      # step compiles the code AND runs the behavioural tests.
-      #
-      # This used to be two steps, `chooser` and `chooser-bundled`. The split was
-      # removed 2026-08-30: the first was a green step that tested nothing (the
-      # behavioural tests were all gated behind the second flag), and the
-      # configuration it protected — "chooser without zenanalyze" — was one
-      # nobody shipped.
-      - name: Test (chooser — contract boundary + behavioural rule)
-        run: cargo test -p zensr-zenjpeg --features chooser
+      - name: Test (zensr all-features)
+        run: cargo test --locked -p zensr --all-features
+
+      - name: Test (zensr-zenjpeg default + no-default-features)
+        run: |
+          cargo test --locked -p zensr-zenjpeg
+          cargo test --locked -p zensr-zenjpeg --no-default-features
 
   # 32-bit is a primary target: it catches pointer-width assumptions in the
   # kernels and keeps the wasm story honest.
@@ -119,7 +125,9 @@ jobs:
         env:
           # Required for Rust 1.100 clone3 under 32-bit container seccomp.
           CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
-        run: cross test --target i686-unknown-linux-gnu -p zensr -p zensr-micro -p zensr-zenjpeg
+        run: |
+          cross test --target i686-unknown-linux-gnu -p zensr --all-features
+          cross test --target i686-unknown-linux-gnu -p zensr-zenjpeg
 
   lint:
     name: fmt + clippy
@@ -149,14 +157,27 @@ jobs:
           python3 -m unittest discover -s tools -p test_model_container.py
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy -p zensr -p zensr-micro -p zensr-zenjpeg --all-targets -- -D warnings
       - name: Clippy (zensr feature matrix)
         run: |
-          cargo clippy -p zensr --no-default-features --all-targets -- -D warnings
-          cargo clippy -p zensr --features zenpixels --all-targets -- -D warnings
-      - name: Clippy (internals)
-        run: cargo clippy -p zensr-micro --features internals,px --all-targets -- -D warnings
+          for feat in \
+            "" \
+            "jpeg-restoration-core" \
+            "fast-jpeg-restoration" \
+            "model-loader" \
+            "upscale-core" \
+            "fast-jpeg-restoration,model-loader" \
+            "fast-jpeg-restoration,smart-jpeg-restoration" \
+            "fast-jpeg-restoration,smart-jpeg-restoration,model-loader" \
+            "upscale-core,model-loader" \
+            "upscale-core,internals"
+          do
+            cargo clippy --locked -p zensr --no-default-features --features "$feat" --all-targets -- -D warnings
+          done
+          cargo clippy --locked -p zensr --all-features --all-targets -- -D warnings
+      - name: Clippy (zensr-zenjpeg + zensr-micro-abi)
+        run: |
+          cargo clippy --locked -p zensr-zenjpeg -p zensr-micro-abi --all-targets -- -D warnings
+          cargo clippy --locked -p zensr-zenjpeg --no-default-features --all-targets -- -D warnings
 
   qat:
     name: Canon4 QAT and packed-weight checks

@@ -136,7 +136,7 @@ fn evaluate(exports: &Path, inputs: &Path, out: &Path, jobs: usize, limit: Optio
                 let baseline = engines[0].run(&x, h, w, false).unwrap();
                 let finished = finish(baseline.clone(), &input, &jpg, &probe, w, h);
                 if rowindex == 0 {
-                    let model = zensr_micro::adopted::AdoptedModel::load_compact(
+                    let model = zensr::micro::adopted::AdoptedModel::load_compact(
                         &floats(&exports.join("weights.raw")),
                         64,
                         16,

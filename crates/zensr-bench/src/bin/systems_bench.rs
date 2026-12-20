@@ -2,8 +2,8 @@
 //! Usage: systems_bench [reps=5]
 
 use std::time::Instant;
-use zensr_micro::adopted::AdoptedModel;
-use zensr_micro::guards::{guarded_merge, GuardConfig};
+use zensr::micro::adopted::AdoptedModel;
+use zensr::micro::guards::{guarded_merge, GuardConfig};
 
 fn read_f32_file(p: &str) -> Vec<f32> {
     std::fs::read(p)

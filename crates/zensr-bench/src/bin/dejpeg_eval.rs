@@ -16,8 +16,8 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use zensr::micro::guards::{guarded_merge, GuardConfig};
 use zensr_bench::*;
-use zensr_micro::guards::{guarded_merge, GuardConfig};
 
 const QS: &[u32] = &[15, 35, 55, 75, 90];
 const QS_HIGH: &[u32] = &[85, 90, 93, 96];
@@ -62,7 +62,7 @@ fn probe_cols(data: &[u8]) -> (String, String) {
     }
 }
 
-fn run_x1(m: &zensr_micro::adopted::AdoptedModel, lr: &Rgb8Img, threads: usize) -> Rgb8Img {
+fn run_x1(m: &zensr::micro::adopted::AdoptedModel, lr: &Rgb8Img, threads: usize) -> Rgb8Img {
     let lp = to_planar_f32(lr);
     let mut sr = m.upscale_tiled(&lp, lr.h, lr.w, threads, 0);
     guarded_merge(&mut sr, &lp, lr.h, lr.w, 1, &GuardConfig::default());
@@ -274,9 +274,9 @@ struct Sweep<'a> {
     encoders: &'a [String],
     subsamplings: &'a [String],
     qs: &'a [u32],
-    m_off: &'a zensr_micro::adopted::AdoptedModel,
-    m_auto: &'a zensr_micro::adopted::AdoptedModel,
-    m_policy: Option<&'a zensr_micro::adopted::AdoptedModel>,
+    m_off: &'a zensr::micro::adopted::AdoptedModel,
+    m_auto: &'a zensr::micro::adopted::AdoptedModel,
+    m_policy: Option<&'a zensr::micro::adopted::AdoptedModel>,
     /// Canonical inference slot per model dir: equal dirs share a slot so a
     /// (model, source) pair is computed once per cell. [off, auto, policy]
     model_canon: [usize; 3],

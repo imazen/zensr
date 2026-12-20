@@ -69,6 +69,7 @@ impl Prediction {
     }
 }
 
+#[cfg(feature = "model-loader")]
 fn predict_router(
     numeric: &[f64; 37],
     categories: &[&str; 3],
@@ -375,6 +376,7 @@ fn coefficient_window_with_scratch(
         .ok_or_else(error)
 }
 
+#[cfg(feature = "model-loader")]
 pub(crate) fn for_source_prepared_with_policy_and_scratch(
     legacy_gain: f32,
     recorded: bool,
@@ -383,12 +385,21 @@ pub(crate) fn for_source_prepared_with_policy_and_scratch(
     scratch: &mut DecodedRouterScratch,
     pulse: &dyn Pulse,
 ) -> Result<Option<Prediction>, At<RestoreError>> {
+    let graphic_threshold = policy.map_or(crate::calibration::GRAPHIC_ZERO_AC_THRESHOLD, |p| {
+        p.graphic_threshold
+    });
     match policy.and_then(|p| p.router.as_ref()) {
         Some(router) => for_source_prepared_windows_with_scratch(
             legacy_gain,
             recorded,
             prepared,
-            policy,
+            graphic_threshold,
+            |probe, content| {
+                policy.map_or_else(
+                    || crate::api::estimate_gain_for(probe, content),
+                    |p| p.gain(probe, content),
+                )
+            },
             |n, c| predict_router(n, c, router),
             scratch,
             pulse,
@@ -397,7 +408,13 @@ pub(crate) fn for_source_prepared_with_policy_and_scratch(
             legacy_gain,
             recorded,
             prepared,
-            policy,
+            graphic_threshold,
+            |probe, content| {
+                policy.map_or_else(
+                    || crate::api::estimate_gain_for(probe, content),
+                    |p| p.gain(probe, content),
+                )
+            },
             predict_candidate,
             scratch,
             pulse,
@@ -405,11 +422,33 @@ pub(crate) fn for_source_prepared_with_policy_and_scratch(
     }
 }
 
+#[cfg(not(feature = "model-loader"))]
+pub(crate) fn for_source_prepared_with_scratch(
+    legacy_gain: f32,
+    recorded: bool,
+    prepared: &mut dyn crate::source::Source,
+    scratch: &mut DecodedRouterScratch,
+    pulse: &dyn Pulse,
+) -> Result<Option<Prediction>, At<RestoreError>> {
+    for_source_prepared_windows_with_scratch(
+        legacy_gain,
+        recorded,
+        prepared,
+        crate::calibration::GRAPHIC_ZERO_AC_THRESHOLD,
+        crate::api::estimate_gain_for,
+        predict_candidate,
+        scratch,
+        pulse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn for_source_prepared_windows_with_scratch(
     legacy_gain: f32,
     recorded: bool,
     prepared: &mut dyn crate::source::Source,
-    policy: Option<&crate::model_file::RuntimePolicy>,
+    graphic_threshold: f32,
+    gain_fn: impl Fn(&crate::source::JpegInfo, Option<crate::api::Content>) -> f32,
     classify: impl Fn(&[f64; 37], &[&str; 3]) -> Option<Prediction>,
     scratch: &mut DecodedRouterScratch,
     pulse: &dyn Pulse,
@@ -445,9 +484,6 @@ fn for_source_prepared_windows_with_scratch(
     let stride = decoded.stride;
     let mut weakest: Option<Prediction> = None;
     let regions = windows(width, height);
-    let graphic_threshold = policy.map_or(crate::calibration::GRAPHIC_ZERO_AC_THRESHOLD, |p| {
-        p.graphic_threshold
-    });
     for &window in &*regions {
         pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
         let offer_slice: &[u8] = if window.x == 0
@@ -494,10 +530,7 @@ fn for_source_prepared_windows_with_scratch(
             } else {
                 crate::api::Content::Photographic
             };
-            policy.map_or_else(
-                || crate::api::estimate_gain_for(probe, Some(content)),
-                |p| p.gain(probe, Some(content)),
-            )
+            gain_fn(probe, Some(content))
         };
         let mut numeric = [0.; 37];
         numeric[..13].copy_from_slice(&[

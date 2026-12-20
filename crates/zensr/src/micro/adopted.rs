@@ -6,15 +6,20 @@
 //! Conv3XC branches are pre-merged and verified at dump time.
 #![allow(clippy::too_many_arguments)]
 
-use crate::simd::{
-    conv1x1_gen_dispatch, conv3x3_packed_dispatch_with_scratch, conv3x3_wino_dispatch_with_scratch,
-    gate_all_dispatch, prelu_dispatch, silu_all_dispatch,
+#[cfg(feature = "upscale-core")]
+use super::pack_conv1x1;
+use super::pack_conv3x3;
+#[cfg(feature = "upscale-core")]
+use super::simd::{conv1x1_gen_dispatch, gate_all_dispatch, silu_all_dispatch};
+use super::simd::{
+    conv3x3_packed_dispatch_with_scratch, conv3x3_wino_dispatch_with_scratch, prelu_dispatch,
 };
-use crate::{nearest_add, pack_conv1x1, pack_conv3x3, pixel_shuffle_s_strided};
+#[cfg(feature = "upscale-core")]
+use super::spanf::{nearest_add, pixel_shuffle_s_strided};
 use how_far::{NoPulse, ProgressExt, Pulse, StopReason};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use whereat::{at, At};
+use whereat::{At, at};
 
 /// Colorspace the model was trained in. Graph-identical either way; the
 /// caller must feed planes in the matching space (see zensr-zenjpeg).
@@ -31,6 +36,7 @@ pub enum Arch {
     /// [conv3x3+PReLU] x (nc+1) -> conv3x3(3*s^2) -> shuffle -> +nearest(x)
     Compact { nf: usize, nc: usize },
     /// conv_1 + 6 gated SPAB blocks + conv_2 + 4-way cat + conv1x1 + upsampler
+    #[cfg(feature = "upscale-core")]
     Span48,
 }
 
@@ -49,6 +55,7 @@ pub struct AdoptedModel {
     wino: Vec<Option<(Vec<f32>, Vec<f32>)>>,
 }
 
+#[cfg(feature = "upscale-core")]
 const SPAN_FC: usize = 48;
 
 fn take<'a>(buf: &mut &'a [f32], n: usize) -> &'a [f32] {
@@ -73,11 +80,18 @@ impl AdoptedModel {
     pub fn halo(&self) -> usize {
         match self.arch {
             Arch::Compact { nc, .. } => nc + 2 + self.wino.iter().filter(|w| w.is_some()).count(),
+            #[cfg(feature = "upscale-core")]
             Arch::Span48 => 21,
         }
     }
 
     pub fn load_compact(raw: &[f32], nf: usize, nc: usize, scale: usize) -> Result<Self, String> {
+        #[cfg(not(feature = "upscale-core"))]
+        if scale != 1 {
+            return Err(format!(
+                "compact: scale {scale} requires the `upscale-core` feature"
+            ));
+        }
         let s2 = scale * scale;
         let expect =
             (3 * nf * 9 + nf + nf) + nc * (nf * nf * 9 + nf + nf) + (nf * 3 * s2 * 9 + 3 * s2);
@@ -136,7 +150,7 @@ impl AdoptedModel {
             packed.push(pack_conv3x3(wraw, nf, nf));
             if use_wino {
                 wino.push(Some((
-                    crate::wino::wino_weights(wraw, nf, nf),
+                    super::wino::wino_weights(wraw, nf, nf),
                     wraw.to_vec(),
                 )));
             } else {
@@ -169,6 +183,7 @@ impl AdoptedModel {
         })
     }
 
+    #[cfg(feature = "upscale-core")]
     pub fn load_span48(raw: &[f32], scale: usize) -> Result<Self, String> {
         let fc = SPAN_FC;
         let s2 = scale * scale;
@@ -224,14 +239,20 @@ impl AdoptedModel {
 struct TileScratch {
     pin_buf: Vec<f32>,
     wino_buf: Vec<f32>,
+    #[cfg(feature = "upscale-core")]
     inp3: Vec<f32>,
     cur: Vec<f32>,
     nxt: Vec<f32>,
     pre: Vec<f32>,
+    #[cfg(feature = "upscale-core")]
     feat: Vec<f32>,
+    #[cfg(feature = "upscale-core")]
     b_prev: Vec<f32>,
+    #[cfg(feature = "upscale-core")]
     b1_keep: Vec<f32>,
+    #[cfg(feature = "upscale-core")]
     b6_o1: Vec<f32>,
+    #[cfg(feature = "upscale-core")]
     catd: Vec<f32>,
     ext_in: Vec<f32>,
     tile_out: Vec<f32>,
@@ -262,6 +283,7 @@ impl TileScratch {
                 ensure_len(&mut self.nxt, nf * plane);
                 ensure_len(&mut self.pre, cpad * plane);
             }
+            #[cfg(feature = "upscale-core")]
             Arch::Span48 => {
                 let fc = SPAN_FC;
                 ensure_len(&mut self.pin_buf, fc * pcs);
@@ -475,9 +497,26 @@ impl AdoptedModel {
                     cs,
                     pin_buf,
                 );
-                pixel_shuffle_s_strided(pre, cs, out, h, w, s);
-                nearest_add(input, out, h, w, s);
+                if s == 1 {
+                    for c in 0..3 {
+                        let src_c = &pre[c * cs..c * cs + plane];
+                        let inp_c = &input[c * plane..(c + 1) * plane];
+                        let dst_c = &mut out[c * plane..(c + 1) * plane];
+                        for i in 0..plane {
+                            dst_c[i] = src_c[i] + inp_c[i];
+                        }
+                    }
+                } else {
+                    #[cfg(feature = "upscale-core")]
+                    {
+                        pixel_shuffle_s_strided(pre, cs, out, h, w, s);
+                        nearest_add(input, out, h, w, s);
+                    }
+                    #[cfg(not(feature = "upscale-core"))]
+                    unreachable!("load_compact rejects scale != 1 without upscale-core");
+                }
             }
+            #[cfg(feature = "upscale-core")]
             Arch::Span48 => {
                 let fc = SPAN_FC;
                 let s2 = s * s;
@@ -1031,7 +1070,8 @@ mod tests {
     fn canon4_f16_matches_torch_goldens() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../models/adopted/dejpeg_rt24i_canon4");
-        let weights = crate::decode_all_f16(&std::fs::read(root.join("weights_f16.raw")).unwrap());
+        let weights =
+            super::super::decode_all_f16(&std::fs::read(root.join("weights_f16.raw")).unwrap());
         let model = super::AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
         let read = |name: String| -> Vec<f32> {
             let bytes = std::fs::read(root.join(name)).unwrap();
@@ -1100,6 +1140,7 @@ mod tests {
         (3 * nf * 9 + nf + nf) + nc * (nf * nf * 9 + nf + nf) + (nf * 3 * s * s * 9 + 3 * s * s)
     }
 
+    #[cfg(feature = "upscale-core")]
     fn span48_len(s: usize) -> usize {
         let fc = SPAN_FC;
         (3 * fc * 9 + fc)
@@ -1122,11 +1163,12 @@ mod tests {
                 "nf={nf} must be rejected"
             );
         }
+        let test_scale = if cfg!(feature = "upscale-core") { 2 } else { 1 };
         for nf in (4..=64).step_by(4) {
-            let raw = lcg_vec(compact_len(nf, 1, 2), nf as u32, 0.1);
-            let m = AdoptedModel::load_compact(&raw, nf, 1, 2)
+            let raw = lcg_vec(compact_len(nf, 1, test_scale), nf as u32, 0.1);
+            let m = AdoptedModel::load_compact(&raw, nf, 1, test_scale)
                 .unwrap_or_else(|e| panic!("nf={nf}: {e}"));
-            let mut out = vec![0.0f32; 3 * 5 * 7 * 4];
+            let mut out = vec![0.0f32; 3 * 5 * 7 * test_scale * test_scale];
             m.forward(&lcg_vec(3 * 5 * 7, 7, 1.0), 5, 7, &mut out);
             assert!(out.iter().all(|v| v.is_finite()), "nf={nf}");
         }
@@ -1134,6 +1176,7 @@ mod tests {
 
     /// The span48 upsampler runs 3*s^2 output channels unpadded, so scales 1 and
     /// 3 loaded and then panicked; they are now an error. 2 and 4 still run.
+    #[cfg(feature = "upscale-core")]
     #[test]
     fn span48_rejects_scales_the_kernel_cannot_run() {
         for s in [1usize, 3] {
@@ -1155,8 +1198,9 @@ mod tests {
     /// the kernels; input and output lengths are still checked first.
     #[test]
     fn zero_sized_images_give_empty_output() {
-        let raw = lcg_vec(compact_len(8, 1, 2), 3, 0.1);
-        let m = AdoptedModel::load_compact(&raw, 8, 1, 2).unwrap();
+        let s = if cfg!(feature = "upscale-core") { 2 } else { 1 };
+        let raw = lcg_vec(compact_len(8, 1, s), 3, 0.1);
+        let m = AdoptedModel::load_compact(&raw, 8, 1, s).unwrap();
         for (h, w) in [(0usize, 0usize), (0, 5), (5, 0), (0, 40), (40, 0)] {
             let mut out: Vec<f32> = Vec::new();
             m.forward(&[], h, w, &mut out);
@@ -1204,14 +1248,22 @@ mod tests {
     /// and `halo` covers Winograd's 2-pixel reach.
     #[test]
     fn winograd_models_tiled_equals_whole_bitwise() {
-        for (nf, nc, s) in [(8usize, 2usize, 1usize), (24, 2, 2), (64, 1, 1)] {
+        let shapes: &[(usize, usize, usize)] = if cfg!(feature = "upscale-core") {
+            &[(8, 2, 1), (24, 2, 2), (64, 1, 1)]
+        } else {
+            &[(8, 2, 1), (24, 2, 1), (64, 1, 1)]
+        };
+        for &(nf, nc, s) in shapes {
             let raw = lcg_vec(compact_len(nf, nc, s), (nf * 7 + nc) as u32, 0.1);
             let mut m = AdoptedModel::load_compact(&raw, nf, nc, s).unwrap();
             // What load_compact does under ZENSR_WINOGRAD=1, without the env var.
             let mut off = 3 * nf * 9 + 2 * nf;
             for i in 0..nc {
                 let wraw = &raw[off..off + nf * nf * 9];
-                m.wino[1 + i] = Some((crate::wino::wino_weights(wraw, nf, nf), wraw.to_vec()));
+                m.wino[1 + i] = Some((
+                    super::super::wino::wino_weights(wraw, nf, nf),
+                    wraw.to_vec(),
+                ));
                 off += nf * nf * 9 + 2 * nf;
             }
             assert_eq!(m.halo(), 2 * nc + 2, "nf={nf} nc={nc}");

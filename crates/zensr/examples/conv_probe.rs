@@ -77,11 +77,11 @@ fn main() {
     let mut out = vec![0f32; cout * h * wd];
     // warm
     for _ in 0..20 {
-        zensr_micro::simd::conv3x3_dispatch(&inp, cin, &wts, &bias, &mut out, cout, h, wd);
+        zensr::micro::simd::conv3x3_dispatch(&inp, cin, &wts, &bias, &mut out, cout, h, wd);
     }
     let t = Instant::now();
     for _ in 0..iters {
-        zensr_micro::simd::conv3x3_dispatch(&inp, cin, &wts, &bias, &mut out, cout, h, wd);
+        zensr::micro::simd::conv3x3_dispatch(&inp, cin, &wts, &bias, &mut out, cout, h, wd);
     }
     let el = t.elapsed();
     let flops = 2.0 * (cin * cout * 9 * h * wd) as f64 * iters as f64;

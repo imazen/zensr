@@ -5,11 +5,11 @@
 //! De/re-interleave happens at the staging boundary that already exists for
 //! tiling, so strided input costs nothing extra versus tightly-packed input.
 
-use crate::tiled::spanf_x4_tiled_with_pulse;
-use crate::SpanfModel;
+use super::spanf::SpanfModel;
+use super::tiled::spanf_x4_tiled_with_pulse;
 use archmage::prelude::*;
 use how_far::{NoPulse, Pulse, StopReason};
-use whereat::{at, At, ResultAtExt};
+use whereat::{At, ResultAtExt, at};
 use zenpixels::{BufferError, PixelBuf, PixelFormat, PixelView, PixelViewMut, SampleLayout};
 
 #[derive(Debug)]
@@ -297,8 +297,9 @@ fn interleave_rgb_rows(
 
 #[cfg(test)]
 mod tests {
+    use super::super::spanf::TOTAL_FLOATS;
+    use super::super::tiled::spanf_x4_tiled;
     use super::*;
-    use crate::tiled::spanf_x4_tiled;
     use zenpixels::formats;
 
     #[test]
@@ -327,7 +328,7 @@ mod tests {
         )
         .unwrap();
 
-        let model = SpanfModel::new(vec![0.01f32; crate::TOTAL_FLOATS]).unwrap();
+        let model = SpanfModel::new(vec![0.01f32; TOTAL_FLOATS]).unwrap();
 
         let out = spanf_x4_px(&model, &slice, 1, 0).unwrap();
 

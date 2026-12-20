@@ -10,27 +10,27 @@
 use crate::calibration::*;
 use crate::{Projection, RestoreConfig, RestoreError};
 use how_far::{NoPulse, Pulse, Stop, StopOnly};
+#[cfg(feature = "model-loader")]
 use std::sync::Arc;
 use whereat::{At, ResultAtExt, at};
 
+pub use crate::Budget;
+
 /// What the caller is optimising for.
 ///
-/// The enum has no `Default` implementation. Requests start with Fidelity and
-/// the routing policy selected for this crate; callers can override the intent.
+/// The enum has no `Default` implementation. Requests start with `Fidelity`
+/// and `Routing::Auto { min_gain: 0.25 }` unless overridden explicitly (or by a
+/// mode-1 `.zensr` container).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Intent {
     /// Maximise measured closeness to the pre-compression original.
     ///
-    /// Default requests use decoded-feature routing over native-resolution
-    /// analysis windows. Explicit overrides retain coefficient/quality routing.
     /// Individual files can still come out worse; this is not a guarantee.
     Fidelity,
     /// Prefer leaving a file alone when the expected gain is small.
     ///
-    /// Uses the existing coefficient/quality policy with an earlier identity
-    /// gate. This reduces coverage compared with that policy's Fidelity mode;
-    /// it does not promise lower harm than the decoded-feature default.
+    /// Uses the header/coefficient policy with an earlier identity gate.
     Conservative,
 }
 
@@ -68,18 +68,6 @@ pub enum Provenance {
     // Treating it as `Unknown` would have been safe but decorative: identical
     // behaviour under a different name. Restore the variant when the
     // n -> slack_abs mapping is measured end to end (ROADMAP 1.9).
-}
-
-/// Select a caller-loaded model tier. The library does not load weights itself.
-/// Current routing calibration targets canon4; other model weights need their
-/// own quality measurements. Runtime cost depends on the selected model and host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Budget {
-    /// Compact tier; canon4 uses 86,406 bytes of f16 weights.
-    Realtime,
-    /// The caller's quality-oriented model.
-    Quality,
 }
 
 /// Why a file was returned unmodified.
@@ -327,7 +315,6 @@ fn write_planar_to_rgb_f32_strided(
     Ok(())
 }
 
-#[cfg(feature = "zenpixels")]
 fn write_planar_to_pixel_view(
     planes: &[f32],
     width: usize,
@@ -458,7 +445,6 @@ impl<'a> PixelsRef<'a> {
     /// Write interleaved RGB (`SampleLayout::RGB8` or `SampleLayout::RGBF32`)
     /// directly into a caller-owned [`zenpixels::PixelViewMut`] (single-slab or
     /// banded) with zero heap allocations, preserving any row-stride padding.
-    #[cfg(feature = "zenpixels")]
     pub fn write_pixel_view(
         &self,
         dst: &mut zenpixels::PixelViewMut<'_>,
@@ -468,7 +454,6 @@ impl<'a> PixelsRef<'a> {
 
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
     /// [`CODING_RGB8`](crate::source::CODING_RGB8) (`ColorSpace::Untagged`, coding RGB).
-    #[cfg(feature = "zenpixels")]
     pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
         let mut buf = zenpixels::PixelBuf::new_raw_zeroed(
             self.width as u32,
@@ -485,7 +470,6 @@ impl<'a> PixelsRef<'a> {
 
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
     /// [`CODING_RGBF32`](crate::source::CODING_RGBF32) (`ColorSpace::Untagged`, coding RGB).
-    #[cfg(feature = "zenpixels")]
     pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
         let mut buf = zenpixels::PixelBuf::new_raw_zeroed(
             self.width as u32,
@@ -573,7 +557,6 @@ impl Pixels {
     /// Write interleaved RGB (`SampleLayout::RGB8` or `SampleLayout::RGBF32`)
     /// directly into a caller-owned [`zenpixels::PixelViewMut`] with zero heap
     /// allocations, preserving any row-stride padding.
-    #[cfg(feature = "zenpixels")]
     pub fn write_pixel_view(
         &self,
         dst: &mut zenpixels::PixelViewMut<'_>,
@@ -582,13 +565,11 @@ impl Pixels {
     }
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
     /// [`CODING_RGB8`](crate::source::CODING_RGB8) (`ColorSpace::Untagged`, coding RGB).
-    #[cfg(feature = "zenpixels")]
     pub fn to_pixel_buf_rgb8(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
         self.as_pixels_ref().to_pixel_buf_rgb8()
     }
     /// Allocate an owned [`zenpixels::PixelBuf`] tagged with
     /// [`CODING_RGBF32`](crate::source::CODING_RGBF32) (`ColorSpace::Untagged`, coding RGB).
-    #[cfg(feature = "zenpixels")]
     pub fn to_pixel_buf_rgb_f32(&self) -> Result<zenpixels::PixelBuf, At<zenpixels::BufferError>> {
         self.as_pixels_ref().to_pixel_buf_rgb_f32()
     }
@@ -667,35 +648,36 @@ pub(crate) fn estimate_gain_with_curves(
     curves: [&[(f32, f32)]; 14],
 ) -> f32 {
     let full = crate::chroma_full_of(probe) == Some(true);
-    let scale = probe.quality.scale.as_str();
-    if scale == "ButteraugliDistance" {
-        let idx = match (content, full) {
-            (None, false) => 6,
-            (Some(Content::Graphic), false) => 7,
-            (Some(Content::Photographic), false) => 8,
-            (None, true) => 9,
-            (Some(Content::Graphic), true) => 10,
-            (Some(Content::Photographic), true) => 11,
-        };
-        let aq_delta = if probe.jpegli_aq_off {
-            lerp(curves[if full { 13 } else { 12 }], probe.quality.value)
-        } else {
-            0.0
-        };
-        return lerp(curves[idx], probe.quality.value) + aq_delta;
+    match probe.quality.scale {
+        crate::source::QualityScale::ButteraugliDistance => {
+            let idx = match (content, full) {
+                (None, false) => 6,
+                (Some(Content::Graphic), false) => 7,
+                (Some(Content::Photographic), false) => 8,
+                (None, true) => 9,
+                (Some(Content::Graphic), true) => 10,
+                (Some(Content::Photographic), true) => 11,
+            };
+            let aq_delta = if probe.jpegli_aq_off {
+                lerp(curves[if full { 13 } else { 12 }], probe.quality.value)
+            } else {
+                0.0
+            };
+            lerp(curves[idx], probe.quality.value) + aq_delta
+        }
+        crate::source::QualityScale::IjgQuality | crate::source::QualityScale::MozjpegQuality => {
+            let idx = match (content, full) {
+                (None, false) => 0,
+                (Some(Content::Graphic), false) => 1,
+                (Some(Content::Photographic), false) => 2,
+                (None, true) => 3,
+                (Some(Content::Graphic), true) => 4,
+                (Some(Content::Photographic), true) => 5,
+            };
+            lerp(curves[idx], probe.quality.value)
+        }
+        _ => 0.0,
     }
-    if scale != "IjgQuality" && scale != "MozjpegQuality" {
-        return 0.0;
-    }
-    let idx = match (content, full) {
-        (None, false) => 0,
-        (Some(Content::Graphic), false) => 1,
-        (Some(Content::Photographic), false) => 2,
-        (None, true) => 3,
-        (Some(Content::Graphic), true) => 4,
-        (Some(Content::Photographic), true) => 5,
-    };
-    lerp(curves[idx], probe.quality.value)
 }
 
 /// Linear interpolation over an ascending table, clamped at both ends.
@@ -721,15 +703,19 @@ pub enum Routing {
     Always,
     /// Never restore; decode and return. Useful for A/B and for kill switches.
     Never,
-    /// Restore when the content-aware estimate reaches `min_gain` SSIM2 and
-    /// the near-pristine gate permits it. Larger thresholds save work and
+    /// Restore when the header + coefficient estimate reaches `min_gain` SSIM2
+    /// and the near-pristine gate permits it. Larger thresholds save work and
     /// suppress some regressions, but also discard real gains.
     Auto { min_gain: f32 },
+    /// Learned decoded-pixel + coefficient router over native-resolution
+    /// analysis windows (`zenanalyze`). Only available when the
+    /// `smart-jpeg-restoration` feature is enabled.
+    #[cfg(feature = "smart-jpeg-restoration")]
+    Smart,
 }
 
 impl Default for Routing {
-    /// Explicit legacy [`Routing::Auto`] at 0.25 SSIM2. Omitting a request's
-    /// routing override selects the default request policy instead.
+    /// Header/coefficient [`Routing::Auto`] at 0.25 SSIM2.
     fn default() -> Self {
         Routing::Auto { min_gain: 0.25 }
     }
@@ -776,9 +762,15 @@ impl Options {
         self.require_consistency = value;
         self
     }
-    /// Override learned routing explicitly.
+    /// Override routing explicitly.
     pub fn routing(mut self, value: Routing) -> Self {
         self.routing = Some(value);
+        self
+    }
+    /// Select the learned decoded-pixel + coefficient router ([`Routing::Smart`]).
+    #[cfg(feature = "smart-jpeg-restoration")]
+    pub fn smart_routing(mut self) -> Self {
+        self.routing = Some(Routing::Smart);
         self
     }
 }
@@ -790,9 +782,11 @@ impl Options {
 /// quietly serving 84 KB weights to a caller who asked for the 1.16 MB tier
 /// would misreport quality with no way to notice.
 pub struct Restorer {
-    realtime: Option<zensr_micro::adopted::AdoptedModel>,
-    quality: Option<zensr_micro::adopted::AdoptedModel>,
+    realtime: Option<crate::micro::adopted::AdoptedModel>,
+    quality: Option<crate::micro::adopted::AdoptedModel>,
+    #[cfg(feature = "model-loader")]
     realtime_policy: Option<Arc<crate::model_file::RuntimePolicy>>,
+    #[cfg(feature = "model-loader")]
     quality_policy: Option<Arc<crate::model_file::RuntimePolicy>>,
     default_budget: Budget,
 }
@@ -804,31 +798,53 @@ impl Restorer {
         Self {
             realtime: None,
             quality: None,
+            #[cfg(feature = "model-loader")]
             realtime_policy: None,
+            #[cfg(feature = "model-loader")]
             quality_policy: None,
             default_budget: Budget::Realtime,
         }
     }
 
+    /// Construct a reusable restorer loaded with the embedded fast/realtime ×1
+    /// JPEG restoration model on [`Budget::Realtime`].
+    ///
+    /// Requires the `fast-jpeg-restoration` feature.
+    #[cfg(feature = "fast-jpeg-restoration")]
+    #[must_use]
+    pub fn fast_jpeg() -> Self {
+        let weights = crate::micro::decode_all_f16(crate::micro::FAST_JPEG_WEIGHTS_F16);
+        let model = crate::micro::adopted::AdoptedModel::load_compact(&weights, 24, 8, 1)
+            .expect("embedded fast JPEG restoration weights are valid");
+        Self::new().with_tier(Budget::Realtime, model)
+    }
+
     /// Load weights for a tier. Which tier a set of weights belongs to is the
     /// caller's to track; it is not derivable from the bytes.
     #[must_use]
-    pub fn with_tier(mut self, tier: Budget, model: zensr_micro::adopted::AdoptedModel) -> Self {
+    pub fn with_tier(mut self, tier: Budget, model: crate::micro::adopted::AdoptedModel) -> Self {
         match tier {
             Budget::Realtime => {
                 self.realtime = Some(model);
-                self.realtime_policy = None;
+                #[cfg(feature = "model-loader")]
+                {
+                    self.realtime_policy = None;
+                }
             }
             Budget::Quality => {
                 self.quality = Some(model);
-                self.quality_policy = None;
+                #[cfg(feature = "model-loader")]
+                {
+                    self.quality_policy = None;
+                }
             }
         }
         self
     }
 
+    #[cfg(feature = "model-loader")]
     pub(crate) fn from_bundle(
-        model: zensr_micro::adopted::AdoptedModel,
+        model: crate::micro::adopted::AdoptedModel,
         budget: Budget,
         policy: Arc<crate::model_file::RuntimePolicy>,
     ) -> Self {
@@ -841,13 +857,14 @@ impl Restorer {
         restorer
     }
 
-    fn tier(&self, b: Budget) -> Option<&zensr_micro::adopted::AdoptedModel> {
+    fn tier(&self, b: Budget) -> Option<&crate::micro::adopted::AdoptedModel> {
         match b {
             Budget::Realtime => self.realtime.as_ref(),
             Budget::Quality => self.quality.as_ref(),
         }
     }
 
+    #[cfg(feature = "model-loader")]
     fn policy(&self, b: Budget) -> Option<&crate::model_file::RuntimePolicy> {
         match b {
             Budget::Realtime => self.realtime_policy.as_deref(),
@@ -882,10 +899,10 @@ impl Restorer {
 /// [`Outcome`]).
 #[derive(Debug)]
 pub struct RepairWorkspace {
-    pub(crate) model_ws: zensr_micro::adopted::ModelWorkspace,
-    pub(crate) guard_scratch: zensr_micro::guards::GuardScratch,
-    pub(crate) chroma_scratch: zensr_micro::consist::ChromaScratch,
-    #[cfg(feature = "chooser")]
+    pub(crate) model_ws: crate::micro::adopted::ModelWorkspace,
+    pub(crate) guard_scratch: crate::micro::guards::GuardScratch,
+    pub(crate) chroma_scratch: crate::micro::consist::ChromaScratch,
+    #[cfg(feature = "smart-jpeg-restoration")]
     pub(crate) router_scratch: crate::decoded_router::DecodedRouterScratch,
     pub(crate) buf_a: Vec<f32>,
     pub(crate) buf_b: Vec<f32>,
@@ -901,10 +918,10 @@ impl RepairWorkspace {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            model_ws: zensr_micro::adopted::ModelWorkspace::new(),
-            guard_scratch: zensr_micro::guards::GuardScratch::new(),
-            chroma_scratch: zensr_micro::consist::ChromaScratch::new(),
-            #[cfg(feature = "chooser")]
+            model_ws: crate::micro::adopted::ModelWorkspace::new(),
+            guard_scratch: crate::micro::guards::GuardScratch::new(),
+            chroma_scratch: crate::micro::consist::ChromaScratch::new(),
+            #[cfg(feature = "smart-jpeg-restoration")]
             router_scratch: crate::decoded_router::DecodedRouterScratch::default(),
             buf_a: Vec::new(),
             buf_b: Vec::new(),
@@ -923,13 +940,13 @@ impl RepairWorkspace {
     }
 
     /// Create a pre-sized workspace for frames up to `max_width × max_height`
-    /// and a specific [`AdoptedModel`](zensr_micro::adopted::AdoptedModel) /
+    /// and a specific [`AdoptedModel`](crate::micro::adopted::AdoptedModel) /
     /// tile geometry (`tile == 0` uses 192, the largest automatic tile size).
     #[must_use]
     pub fn with_capacity(
         max_width: usize,
         max_height: usize,
-        model: &zensr_micro::adopted::AdoptedModel,
+        model: &crate::micro::adopted::AdoptedModel,
         tile: usize,
     ) -> Self {
         let max_tile = if tile == 0 { 192 } else { tile };
@@ -939,9 +956,9 @@ impl RepairWorkspace {
         let total = plane.saturating_mul(3);
         let mut ws = Self::new();
         ws.model_ws =
-            zensr_micro::adopted::ModelWorkspace::with_tile_capacity(model, tile_h, tile_w);
-        ws.guard_scratch = zensr_micro::guards::GuardScratch::with_capacity(max_height, max_width);
-        ws.chroma_scratch = zensr_micro::consist::ChromaScratch::with_capacity(
+            crate::micro::adopted::ModelWorkspace::with_tile_capacity(model, tile_h, tile_w);
+        ws.guard_scratch = crate::micro::guards::GuardScratch::with_capacity(max_height, max_width);
+        ws.chroma_scratch = crate::micro::consist::ChromaScratch::with_capacity(
             max_width.div_ceil(16) * 8,
             max_height.div_ceil(16) * 8,
         );
@@ -1094,14 +1111,26 @@ impl<'a> Request<'a> {
         self
     }
 
-    /// Override the default policy. With default features, Fidelity requests
-    /// use the frozen decoded-feature router on native analysis windows.
-    /// Explicit overrides retain their existing gain-threshold and gate rules.
-    /// Conservative intent, unsupported analysis inputs and builds without
-    /// `chooser` use calibrated Auto at 0.25. See the reserved routing report.
+    /// Override routing explicitly.
+    ///
+    /// By default, requests use calibrated header/coefficient [`Routing::Auto`]
+    /// at 0.25 SSIM2 (or a mode-1 `.zensr` container's embedded router when loaded
+    /// via `model-loader`). Enabling `smart-jpeg-restoration` never silently
+    /// alters default routing; opt in with [`Request::smart_routing`] or
+    /// `Request::routing(Routing::Smart)`.
     #[must_use]
     pub fn routing(mut self, r: Routing) -> Self {
         self.routing = Some(r);
+        self
+    }
+
+    /// Opt in to learned decoded-pixel + coefficient routing ([`Routing::Smart`]).
+    ///
+    /// Requires the `smart-jpeg-restoration` feature.
+    #[cfg(feature = "smart-jpeg-restoration")]
+    #[must_use]
+    pub fn smart_routing(mut self) -> Self {
+        self.routing = Some(Routing::Smart);
         self
     }
 
@@ -1177,17 +1206,18 @@ impl<'a> Request<'a> {
             .tier(budget)
             .ok_or_else(|| at!(RestoreError::TierNotLoaded))?;
 
+        #[cfg(feature = "model-loader")]
         let policy = restorer.policy(budget);
+        #[cfg(feature = "model-loader")]
         let manual = policy.is_some_and(|p| p.mode == 0);
+        #[cfg(not(feature = "model-loader"))]
+        let manual = false;
         if manual && !matches!(routing_override, Some(Routing::Always | Routing::Never)) {
             return Err(at!(RestoreError::UnsupportedModel(
                 "uncalibrated model requires explicit Routing::Always or Routing::Never",
             )));
         }
 
-        // Routing decides before restoration inference. The learned default
-        // also pays for plain decoded-pixel features; explicit overrides keep
-        // their existing coefficient/quality routing behavior.
         let (recorded, geometry_unavailable) = {
             let probe = prepared.info();
             (
@@ -1195,33 +1225,84 @@ impl<'a> Request<'a> {
                 crate::chroma_full_of(probe).is_none(),
             )
         };
-        let routing = routing_override.unwrap_or(Routing::Auto {
-            min_gain: policy.map_or(0.25, |p| p.min_gain),
-        });
+        #[cfg(feature = "model-loader")]
+        let default_min_gain = policy.map_or(0.25, |p| p.min_gain);
+        #[cfg(not(feature = "model-loader"))]
+        let default_min_gain = 0.25;
+
+        #[cfg(feature = "model-loader")]
         let graphic_threshold = policy.map_or(GRAPHIC_ZERO_AC_THRESHOLD, |p| p.graphic_threshold);
-        let content = match routing {
-            Routing::Auto { .. } => {
-                prepared
-                    .prepare(crate::source::Needs {
-                        pixels: None,
-                        coefficients: true,
-                    })
-                    .at()?;
-                prepared
-                    .coefficients_view()
-                    .ok()
-                    .as_ref()
-                    .and_then(|c| classify_coefficients_view_at(c, graphic_threshold))
+        #[cfg(not(feature = "model-loader"))]
+        let graphic_threshold = GRAPHIC_ZERO_AC_THRESHOLD;
+
+        #[cfg(feature = "smart-jpeg-restoration")]
+        let use_smart = match routing_override {
+            Some(Routing::Smart) => {
+                #[cfg(feature = "model-loader")]
+                if let Some(p) = policy
+                    && p.router.is_none()
+                {
+                    return Err(at!(RestoreError::UnsupportedModel(
+                        "loaded model container has no calibrated smart router",
+                    )));
+                }
+                true
             }
-            _ => None,
+            None => {
+                #[cfg(feature = "model-loader")]
+                {
+                    intent == Intent::Fidelity && policy.is_some_and(|p| p.mode == 1)
+                }
+                #[cfg(not(feature = "model-loader"))]
+                {
+                    false
+                }
+            }
+            Some(_) => false,
+        };
+
+        let routing = routing_override.unwrap_or(Routing::Auto {
+            min_gain: default_min_gain,
+        });
+        let needs_content = matches!(routing, Routing::Auto { .. }) || {
+            #[cfg(feature = "smart-jpeg-restoration")]
+            {
+                use_smart
+            }
+            #[cfg(not(feature = "smart-jpeg-restoration"))]
+            {
+                false
+            }
+        };
+        let content = if needs_content {
+            prepared
+                .prepare(crate::source::Needs {
+                    pixels: None,
+                    coefficients: true,
+                })
+                .at()?;
+            prepared
+                .coefficients_view()
+                .ok()
+                .as_ref()
+                .and_then(|c| classify_coefficients_view_at(c, graphic_threshold))
+        } else {
+            None
         };
         let predicted = if manual {
             0.0
         } else {
-            policy.map_or_else(
-                || estimate_gain_for(prepared.info(), content),
-                |p| p.gain(prepared.info(), content),
-            )
+            #[cfg(feature = "model-loader")]
+            {
+                policy.map_or_else(
+                    || estimate_gain_for(prepared.info(), content),
+                    |p| p.gain(prepared.info(), content),
+                )
+            }
+            #[cfg(not(feature = "model-loader"))]
+            {
+                estimate_gain_for(prepared.info(), content)
+            }
         };
         if !predicted.is_finite() {
             return Err(at!(RestoreError::UnsupportedModel(
@@ -1232,14 +1313,14 @@ impl<'a> Request<'a> {
             Routing::Always => false,
             Routing::Never => true,
             Routing::Auto { min_gain } => predicted < min_gain,
+            #[cfg(feature = "smart-jpeg-restoration")]
+            Routing::Smart => predicted < default_min_gain,
         };
         let learned = false;
-        #[cfg(feature = "chooser")]
-        let (predicted, skip, learned) = if routing_override.is_none()
-            && intent == Intent::Fidelity
-            && policy.is_none_or(|p| p.mode == 1)
-        {
-            match crate::decoded_router::for_source_prepared_with_policy_and_scratch(
+        #[cfg(feature = "smart-jpeg-restoration")]
+        let (predicted, skip, learned) = if use_smart {
+            #[cfg(feature = "model-loader")]
+            let smart_res = crate::decoded_router::for_source_prepared_with_policy_and_scratch(
                 predicted,
                 recorded,
                 prepared,
@@ -1247,8 +1328,17 @@ impl<'a> Request<'a> {
                 &mut ws.router_scratch,
                 pulse,
             )
-            .at()?
-            {
+            .at()?;
+            #[cfg(not(feature = "model-loader"))]
+            let smart_res = crate::decoded_router::for_source_prepared_with_scratch(
+                predicted,
+                recorded,
+                prepared,
+                &mut ws.router_scratch,
+                pulse,
+            )
+            .at()?;
+            match smart_res {
                 Some(decision) => (decision.score() as f32, !decision.restore(), true),
                 None => (predicted, skip, learned),
             }
@@ -1256,7 +1346,7 @@ impl<'a> Request<'a> {
             let _ = recorded;
             (predicted, skip, learned)
         };
-        #[cfg(not(feature = "chooser"))]
+        #[cfg(not(feature = "smart-jpeg-restoration"))]
         let _ = recorded;
 
         // Slack, gate thresholds and deblock policy are derived from the probe
@@ -1269,11 +1359,16 @@ impl<'a> Request<'a> {
         // Conservative gates earlier, trading restoration coverage for fewer
         // observed regressions on the calibration grid. It is not a per-file
         // quality guarantee; alternative routing policies are evaluated separately.
+        #[cfg(feature = "model-loader")]
+        let conservative_margin = policy.map_or(6.0, |p| p.conservative_margin);
+        #[cfg(not(feature = "model-loader"))]
+        let conservative_margin = 6.0;
         cfg = cfg.with_high_q_margin(match intent {
             Intent::Fidelity => 0.0,
-            Intent::Conservative => policy.map_or(6.0, |p| p.conservative_margin),
+            Intent::Conservative => conservative_margin,
         });
 
+        #[cfg(feature = "model-loader")]
         if let Some(policy) = policy {
             cfg.guard = policy.guard;
             cfg.tile = policy.tile;
@@ -1366,8 +1461,7 @@ impl<'a> Request<'a> {
     /// engine execution, guards, projection, and strided output writers perform
     /// zero heap allocations.
     ///
-    /// (Note: when the `chooser` feature is enabled and default `Intent::Fidelity`
-    /// routing runs without an explicit [`Request::routing`] override, the
+    /// (Note: when [`Routing::Smart`] runs under `smart-jpeg-restoration`, the
     /// external `zenanalyze::offer_for_request` feature scanner allocates its
     /// internal `OwnedOffer`.)
     pub fn run_into_workspace<'w>(

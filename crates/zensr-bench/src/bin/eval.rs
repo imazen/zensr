@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 use zensr_bench::*;
 
-use zensr_micro::{spanf_x4_tiled, SpanfModel};
+use zensr::micro::{spanf_x4_tiled, SpanfModel};
 
 const SUBCORPORA: &[(&str, &str)] = &[
     ("photos", "lilith"),

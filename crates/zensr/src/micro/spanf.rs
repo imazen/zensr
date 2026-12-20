@@ -1,61 +1,9 @@
-//! Hand-rolled inference for SPANF (NTIRE25 team24, feature_channels=32, x4)
-//! and adopted Compact / SPAN-48 restoration models.
-//!
-//! 100% safe Rust (`#![forbid(unsafe_code)]`) with `archmage`/`magetypes` SIMD
-//! dispatch (`#[attune]`), bit-exact halo tiling, and reusable zero-allocation
-//! workspaces.
-#![forbid(unsafe_code)]
-// Three lints fight the kernel style rather than finding defects here:
-//
-// `too_many_arguments` — convolution kernels take their shape (in/out channels,
-//   width, height, stride, padding, group count) as scalars precisely so the
-//   optimiser sees constants at the call site. Bundling them into a struct is
-//   what the lint wants and is exactly what loses that.
-// `needless_range_loop` — indexed loops over fixed-size arrays are the pattern
-//   LLVM turns into shuffles and bounds-check-free code; the iterator rewrite
-//   the lint suggests has repeatedly failed to vectorise the same way.
-// `identity_op` — `+ 0` keeps a column of offsets in the layout table aligned
-//   and readable as a table.
-//
-// They are allowed crate-wide rather than at ~20 sites; every other clippy lint
-// is denied in CI.
+//! Hand-rolled inference for SPANF (NTIRE25 team24, feature_channels=32, x4).
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::needless_range_loop)]
 #![allow(clippy::identity_op)]
 
-whereat::define_at_crate_info!(path = "crates/zensr-micro/");
-
-pub use how_far::{NoPulse, Pulse, Stop, StopReason, Unstoppable};
-pub use whereat::At;
-
-pub mod adopted;
-pub mod consist;
-pub mod guards;
-mod wino;
-// SPANF research kernels: crate-internal unless `internals` opts in.
-#[cfg(all(feature = "px", feature = "internals"))]
-pub mod px;
-#[cfg(feature = "internals")]
-pub mod simd;
-#[cfg(not(feature = "internals"))]
-#[allow(dead_code)] // SPANF-only paths idle when internals is off
-pub(crate) mod simd;
-#[cfg(feature = "internals")]
-pub mod tiled;
-#[cfg(not(feature = "internals"))]
-#[allow(dead_code)]
-pub(crate) mod tiled;
-#[cfg(all(feature = "px", feature = "internals"))]
-pub use px::{spanf_x4_px, PxError};
-#[cfg(feature = "internals")]
-pub use simd::spanf_x4_simd;
-#[cfg(feature = "internals")]
-pub use tiled::{spanf_x4_tiled, HALO};
-
-/// How many threads this machine actually delivers on the conv kernel — the
-/// term every closed-form tile rule was missing. See the module docs.
-pub mod scaling;
-pub use scaling::{effective_threads, thread_saturation};
+use super::{f16_to_f32, pack_conv1x1, pack_conv3x3};
 
 #[doc(hidden)] // SPANF research surface — NOT part of the contract
 pub const FC: usize = 32; // feature channels
@@ -138,45 +86,11 @@ pub const TENSOR_LAYOUT: [(usize, usize); 17] = [
 ];
 // conv_2 is the 18th tensor: (NEAR_CH*FC*9 weights, NEAR_CH bias).
 
-/// IEEE 754 half → f32 (safe, handles subnormals/inf/nan).
-#[inline]
-#[doc(hidden)] // SPANF research surface — NOT part of the contract
-pub fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) & 1) as u32;
-    let exp = ((bits >> 10) & 0x1f) as u32;
-    let man = (bits & 0x3ff) as u32;
-    let f = match (exp, man) {
-        (0, 0) => sign << 31,
-        (0, m) => {
-            // subnormal: normalize
-            let shift = m.leading_zeros() - 22;
-            let m2 = (m << (shift + 1)) & 0x3ff;
-            let e2 = 127 - 15 - shift;
-            (sign << 31) | (e2 << 23) | (m2 << 13)
-        }
-        (0x1f, 0) => (sign << 31) | 0x7f80_0000,
-        (0x1f, _) => (sign << 31) | 0x7fc0_0000,
-        (e, m) => (sign << 31) | ((e + 127 - 15) << 23) | (m << 13),
-    };
-    f32::from_bits(f)
-}
-
 fn tensor_dims() -> [(usize, usize); 18] {
     let mut dims = [(0usize, 0usize); 18];
     dims[..17].copy_from_slice(&TENSOR_LAYOUT);
     dims[17] = (NEAR_CH * FC * 9, NEAR_CH);
     dims
-}
-
-/// Decode an ALL-f16 weight file (every tensor f16) into f32 — the adopted-
-/// model ship format (halves file size; f16 weights measured transparent).
-pub fn decode_all_f16(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
-        .collect()
 }
 
 /// Decode the f16 weight dump (weights f16, biases f32) into the canonical
@@ -249,36 +163,6 @@ pub fn decode_int8pc_weights(bytes: &[u8]) -> Result<Vec<f32>, String> {
         return Err("int8 file size mismatch".into());
     }
     Ok(out)
-}
-
-/// Repack a [cout][cin][3][3] conv weight into quad-major iteration order:
-/// per output-channel-quad q, per (ic, ky): 12 floats [ob0 t0,t1,t2, ob1 t0,..].
-pub(crate) fn pack_conv3x3(wts: &[f32], cin: usize, cout: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(cout * cin * 9);
-    for q in 0..cout / 4 {
-        for ic in 0..cin {
-            for ky in 0..3 {
-                for ob in 0..4 {
-                    let base = ((q * 4 + ob) * cin + ic) * 9 + ky * 3;
-                    out.extend_from_slice(&wts[base..base + 3]);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Repack a [cout][cin] 1x1 conv weight into quad-major [wi][4] order.
-pub(crate) fn pack_conv1x1(wts: &[f32], cin_total: usize, cout: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(cout * cin_total);
-    for q in 0..cout / 4 {
-        for wi in 0..cin_total {
-            for ob in 0..4 {
-                out.push(wts[(q * 4 + ob) * cin_total + wi]);
-            }
-        }
-    }
-    out
 }
 
 /// Owned, pre-packed model: build once, share across threads (`Sync`).
@@ -606,24 +490,6 @@ pub(crate) fn pixel_shuffle4_strided(
     }
 }
 
-/// Stage-level non-finite reporting, active only with the `nan-debug` feature.
-#[cfg(feature = "nan-debug")]
-pub(crate) fn nan_debug(stage: &str, data: &[f32]) {
-    let bad = data.iter().filter(|v| !v.is_finite()).count();
-    let first = data.iter().position(|v| !v.is_finite());
-    let mx = data.iter().cloned().fold(
-        0.0f32,
-        |a, v| if v.is_finite() { a.max(v.abs()) } else { a },
-    );
-    eprintln!(
-        "nan-debug {stage}: nonfinite={bad}/{} first={first:?} max_abs={mx:.3e}",
-        data.len()
-    );
-}
-#[cfg(not(feature = "nan-debug"))]
-#[inline(always)]
-pub(crate) fn nan_debug(_stage: &str, _data: &[f32]) {}
-
 /// Full SPANF x4 forward. `input` is [3,h,w] NCHW f32; returns [3,4h,4w].
 #[doc(hidden)] // SPANF research surface — NOT part of the contract
 pub fn spanf_x4(input: &[f32], h: usize, wd: usize, w: &SpanfWeights) -> Vec<f32> {
@@ -668,39 +534,16 @@ pub fn spanf_x4(input: &[f32], h: usize, wd: usize, w: &SpanfWeights) -> Vec<f32
 }
 
 #[cfg(all(test, target_arch = "x86_64", feature = "avx512"))]
-#[path = "../../test-support/test_process.rs"]
+#[path = "../../../test-support/test_process.rs"]
 mod test_process;
 
 #[cfg(test)]
 mod tests {
+    use super::super::simd;
     use super::*;
-
-    #[test]
-    fn f16_ieee_values_match_independent_mathematical_definition() {
-        for bits in 0u16..=u16::MAX {
-            let sign = if bits & 0x8000 == 0 { 1.0f64 } else { -1.0f64 };
-            let exponent = (bits >> 10) & 31;
-            let fraction = bits & 1023;
-            let actual = f16_to_f32(bits);
-            let expected = match exponent {
-                0 => (sign * f64::from(fraction) * 2f64.powi(-24)) as f32,
-                31 if fraction == 0 => (sign * f64::INFINITY) as f32,
-                31 => {
-                    assert!(actual.is_nan(), "binary16 NaN {bits:04x}");
-                    continue;
-                }
-                _ => {
-                    (sign
-                        * (1.0 + f64::from(fraction) / 1024.0)
-                        * 2f64.powi(i32::from(exponent) - 15)) as f32
-                }
-            };
-            assert_eq!(actual.to_bits(), expected.to_bits(), "binary16 {bits:04x}");
-        }
-    }
     // internal paths so unit tests build without the `internals` re-exports
     #[allow(unused_imports)]
-    use crate::{simd::spanf_x4_simd, tiled::spanf_x4_tiled};
+    use super::super::{px, simd::spanf_x4_simd, tiled::spanf_x4_tiled};
 
     /// Deterministic LCG values in [-0.5, 0.5).
     fn lcg(n: usize, seed: u32, scale: f32) -> Vec<f32> {
@@ -765,7 +608,9 @@ mod tests {
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     #[test]
     fn arbitrary_dims_v3_matches_scalar() {
-        if crate::test_process::run_in_child("tests::arbitrary_dims_v3_matches_scalar") {
+        if super::test_process::run_in_child(
+            "micro::spanf::tests::arbitrary_dims_v3_matches_scalar",
+        ) {
             return;
         }
         let wbuf = lcg(TOTAL_FLOATS, 777, 0.12);
@@ -882,10 +727,9 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "px", feature = "internals"))]
     #[test]
     fn px_strided_matches_tight_and_raw() {
-        use zenpixels::{formats, PixelView};
+        use zenpixels::{PixelView, formats};
         let wbuf = lcg(TOTAL_FLOATS, 4321, 0.12);
         let model = SpanfModel::new(wbuf.clone()).unwrap();
         let wv = SpanfWeights::parse(&wbuf).unwrap();
@@ -972,12 +816,4 @@ mod tests {
         // exp_midp vs libm exp: tiny per-element error, bounded through the net.
         assert_close_finite(&b, &a, 5e-4, "full forward simd vs scalar");
     }
-}
-
-/// Compact JPEG artifact-removal model shipped with this source distribution.
-#[cfg(feature = "canon4")]
-pub mod canon4 {
-    /// Existing canon4 f16 model bytes; inference expands these through `crate::decode_all_f16`.
-    pub const WEIGHTS_F16: &[u8] =
-        include_bytes!("../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw");
 }
