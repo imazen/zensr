@@ -571,9 +571,9 @@ pub fn run_guarded(
     let lp = to_planar_f32(lr);
     let mut sr = m.upscale_tiled(&lp, lr.h, lr.w, threads, 0);
     if guard {
-        guarded_merge(&mut sr, &lp, lr.h, lr.w, m.scale, &GuardConfig::default());
+        guarded_merge(&mut sr, &lp, lr.h, lr.w, m.scale(), &GuardConfig::default());
     }
-    planar_to_rgb8(&sr, lr.w * m.scale, lr.h * m.scale)
+    planar_to_rgb8(&sr, lr.w * m.scale(), lr.h * m.scale())
 }
 
 /// imazen-26 eval subcorpora: (label, directory).

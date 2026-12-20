@@ -541,7 +541,7 @@ mod test_process;
 mod tests {
     use super::super::simd;
     use super::*;
-    // internal paths so unit tests build without the `internals` re-exports
+    // internal paths so unit tests build without the `__internals` re-exports
     #[allow(unused_imports)]
     use super::super::{px, simd::spanf_x4_simd, tiled::spanf_x4_tiled};
 

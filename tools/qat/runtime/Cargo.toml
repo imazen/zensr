@@ -9,7 +9,7 @@ license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
 
 [dependencies]
 zensr-zenjpeg = { path = "../../../crates/zensr-zenjpeg" }
-zensr = { path = "../../../crates/zensr", features = ["jpeg-restoration-core", "upscale-core", "avx512"] }
+zensr = { path = "../../../crates/zensr", features = ["jpeg-restoration-core", "upscale-core", "__internals", "avx512"] }
 zenjpeg = "0.9.1"
 fast-ssim2 = { version = "0.8.2", features = ["imgref"] }
 butteraugli = "0.9.3"

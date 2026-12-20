@@ -13,7 +13,7 @@
 #
 # Usage: pull_ckpts.sh <box-name> [remote-dir] [local-dir] [interval-seconds]
 #   pull_ckpts.sh node-2                      # defaults, loops every 10 min
-#   pull_ckpts.sh lianli ~/zensr-big ~/tmp/zensr-ckpts/lianli 300
+#   pull_ckpts.sh node-1 ~/zensr-big ~/tmp/zensr-ckpts/node-1 300
 #   ONESHOT=1 pull_ckpts.sh node-2            # single pass, for cron
 set -euo pipefail
 

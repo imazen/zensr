@@ -10,16 +10,17 @@ cargo tree --locked -p zensr --no-default-features --features fast-jpeg-restorat
 cargo tree --locked -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration -e normal
 ```
 
+- `default = []`: depends only on `zenpixels 0.6.0`, `how-far 0.1.0` (`enough 0.4.5`),
+  and `whereat 0.1.5` (zero SIMD crates, zero proc macros, zero codec dependencies).
 - `fast-jpeg-restoration` (`jpeg-restoration-core` + 86 KiB embedded weights):
-  depends only on `archmage`, `magetypes`, `how-far` (`enough`), `whereat`, and
-  `zenpixels 0.6.0` (0 new crates beyond `zenjpeg 0.9.1`).
+  adds only `archmage 0.9.33` and `magetypes 0.9.33` (0 new crates beyond `zenjpeg 0.9.1`).
 - `model-loader`: adds `zenhash 0.1.0` (`xxh3`, depends only on `archmage` and
   `whereat`) for `.zensr` v2 XXH3-128 verification; `sha2` is no longer in the
-  workspace dependency graph.
+  `zensr` dependency graph.
 - `smart-jpeg-restoration`: opts into `zenanalyze 0.2.0` + `zenanalyze-api 0.1.1`
-  for `Routing::Smart` and `chooser`.
-- `upscale-core`: adds `bytemuck` (already in `zenpixels`) for ×2/×4 SR and
-  `zenpixels` SR bridges.
+  for `Routing::Smart` and two-way offer reuse.
+- `upscale-core`: adds `bytemuck 1.25.2` (already in `zenpixels`) for ×2/×4 SR
+  and `Upscaler` `zenpixels` bridges.
 
 ## Historical compatibility tree (2026-11-05 snapshot)
 
@@ -86,16 +87,13 @@ are Compact and SPAN-48. Tract serves the separate ONNX benchmark executable.
 SSIMULACRA2 and Butteraugli evaluation are offline measurements, not part of
 serving inference.
 
-## Distribution constraints
+## Distribution status
 
-The tree is not a crates.io release: `zensr-micro` is `publish = false`, and
-JPEG integration uses git dependencies and root patches. The compatibility integration still pins the historical encode-record revision
-`24b6d3fb`; it does not acquire later encoder fixes just because zenjpeg main
-advances. In particular, that pin predates the padding correction merged in
-zenjpeg PR 262. Application builds can use this locked source tree. A crate
-release requires a separate dependency/publication plan and release approval.
-The model artifact is 86,406 bytes of f16 weights; runtime code and dependencies
-are additional and have not been size-measured in this task.
+`crates/zensr` (`0.1.0`, MSRV 1.89; `smart-jpeg-restoration` requires 1.93) depends exclusively on published crates.io
+versions (zero git or path normal dependencies) and packages self-contained with
+its embedded 86,406-byte f16 weights and dual-license files. Internal workspace
+members (`zensr-zenjpeg`, `zensr-bench`, `zensr-micro-abi`) are marked
+`publish = false`.
 
 ## Native decoder and browser integration — 2026-11-10
 

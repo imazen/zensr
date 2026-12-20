@@ -1,24 +1,35 @@
-//! Codec-independent artifact restoration, learned routing, super-resolution,
-//! and DCT quantization-consistency projection.
+//! Codec-independent JPEG artifact restoration, learned routing,
+//! super-resolution, and DCT quantization-consistency projection.
 //!
 //! All capabilities are opt-in and strictly additive behind Cargo features
 //! (`default = []`):
-//! - `jpeg-restoration-core`: ×1 `Compact` CNN (`conv3x3` + Winograd + `prelu`),
-//!   DCT quantization-consistency projection, guards, scaling, `api::Restorer`,
-//!   and header/coefficient `Routing::Auto`.
+//! - `jpeg-restoration-core`: ×1 `Compact` CNN (`conv3x3` + `prelu`), DCT
+//!   quantization-consistency projection, guards, `Restorer` / `Request`
+//!   API, and header/coefficient `Routing::Auto`.
 //! - `fast-jpeg-restoration`: embeds the 86 KiB realtime ×1 JPEG restoration
-//!   weights and adds `Restorer::fast_jpeg()`.
-//! - `smart-jpeg-restoration`: adds `Routing::Smart`, `Request::smart_routing()`,
-//!   and the `chooser` module (`zenanalyze`). Never alters `Routing::Auto`.
-//! - `model-loader`: adds `ModelBundle` for `.zensr` v2 containers verified with
-//!   XXH3-128 (`zenhash`).
-//! - `upscale-core`: ×2/×4 `Compact` + `Span48` + legacy `SPANF` upscaling,
-//!   tiled SR, and `zenpixels` SR bridges.
+//!   weights and adds `Restorer::fast_jpeg`.
+//! - `smart-jpeg-restoration`: adds `Routing::Smart`,
+//!   `Request::smart_routing`, and two-way `zenanalyze-api` offer reuse
+//!   (`smart_routing_request`, `smart_routing_windows`, `WindowOffer`).
+//!   Never alters `Routing::Auto`.
+//! - `model-loader`: adds `ModelBundle` for `.zensr` v2 containers verified
+//!   with XXH3-128 (`zenhash`).
+//! - `upscale-core`: unified ×2/×4 super-resolution (`Upscaler`,
+//!   `UpscaleRequest`, `UpscaleWorkspace`) over `Compact` ×2/×4, `Span48`,
+//!   and `SPANF`.
+//!
+//! # Public dependencies
+//! `zensr` exposes types from `zenpixels`, `how-far` (`enough`), `whereat`,
+//! and (under `smart-jpeg-restoration`) `zenanalyze-api` in its public API.
+//! No SIMD implementation crates (`archmage`, `magetypes`) appear in public
+//! signatures.
 
 #![forbid(unsafe_code)]
 
 whereat::define_at_crate_info!(path = "crates/zensr/");
 
+#[cfg(feature = "__internals")]
+#[doc(hidden)]
 #[allow(
     clippy::needless_range_loop,
     clippy::too_many_arguments,
@@ -26,11 +37,21 @@ whereat::define_at_crate_info!(path = "crates/zensr/");
 )]
 pub mod micro;
 
+#[cfg(not(feature = "__internals"))]
+#[allow(
+    dead_code,
+    clippy::needless_range_loop,
+    clippy::too_many_arguments,
+    clippy::manual_is_multiple_of
+)]
+pub(crate) mod micro;
+
 #[cfg(feature = "jpeg-restoration-core")]
 pub mod api;
 #[cfg(feature = "jpeg-restoration-core")]
 mod calibration;
-#[cfg(feature = "smart-jpeg-restoration")]
+#[cfg(all(feature = "smart-jpeg-restoration", feature = "__internals"))]
+#[doc(hidden)]
 pub mod chooser;
 #[cfg(feature = "smart-jpeg-restoration")]
 mod decoded_router;
@@ -38,190 +59,348 @@ mod decoded_router;
 mod decoded_router_features;
 #[cfg(all(feature = "smart-jpeg-restoration", test))]
 mod decoded_router_model;
-#[cfg(feature = "jpeg-restoration-core")]
-pub mod jpegli_params;
 #[cfg(feature = "model-loader")]
 pub mod model_file;
-#[cfg(feature = "jpeg-restoration-core")]
-pub mod qtables;
-#[cfg(feature = "jpeg-restoration-core")]
-mod qtables_data;
 #[cfg(feature = "jpeg-restoration-core")]
 mod record;
 #[cfg(feature = "smart-jpeg-restoration")]
 mod router_coefficients;
 pub mod source;
+#[cfg(feature = "upscale-core")]
+pub mod upscale;
 
 #[cfg(feature = "jpeg-restoration-core")]
+use crate::micro::adopted::AdoptedModel;
+#[cfg(feature = "jpeg-restoration-core")]
 use crate::micro::consist::{
-    CoeffOrder, CoeffView, project_chroma_420_with_scratch, project_plane,
+    CoeffOrder, CoeffView, ProjectionConfig, project_chroma_420_with_scratch, project_plane,
     rgb_to_ycbcr_planes_inplace, ycbcr_to_rgb_planes_inplace,
 };
 #[cfg(feature = "jpeg-restoration-core")]
-use crate::micro::guards::guarded_merge_with_scratch;
+use crate::micro::guards::{GuardConfig, GuardReport, guarded_merge_with_scratch};
+use core::num::NonZeroUsize;
 #[cfg(feature = "jpeg-restoration-core")]
-use how_far::Pulse;
-#[cfg(feature = "jpeg-restoration-core")]
-use whereat::{At, ResultAtExt, at};
+use whereat::ResultAtExt;
+#[cfg(any(feature = "jpeg-restoration-core", feature = "upscale-core"))]
+use whereat::at;
 
-// Narrow, deliberate re-exports.
+// --- Root public re-exports -------------------------------------------------
+
 #[cfg(feature = "smart-jpeg-restoration")]
 pub use crate::api::{
     AnalysisOfferRef, AnalysisWindow, AnalysisWindows, WindowOffer, WindowOfferRef,
     smart_routing_request, smart_routing_windows,
 };
 #[cfg(feature = "jpeg-restoration-core")]
-pub use crate::api::{PixelsRef, RepairWorkspace, WorkspaceOutcome};
+pub use crate::api::{
+    Consistency, Intent, NotProjected, Options, Outcome, Pixels, PixelsRef, RepairWorkspace,
+    Report, Request, Restorer, Routing, SkipReason, Status, Summary, WorkspaceOutcome,
+};
 #[cfg(any(
     feature = "jpeg-restoration-core",
     feature = "upscale-core",
     feature = "model-loader"
 ))]
-pub use crate::micro::adopted::{AdoptedModel, ModelSpace, ModelWorkspace};
-#[cfg(feature = "jpeg-restoration-core")]
-pub use crate::micro::consist::{ChromaScratch, ProjectionConfig, ProjectionReport};
-pub use crate::micro::decode_all_f16;
-#[cfg(any(
-    feature = "jpeg-restoration-core",
-    feature = "upscale-core",
-    feature = "model-loader"
-))]
-pub use crate::micro::guards::{GuardConfig, GuardReport, GuardScratch};
+pub use crate::micro::adopted::{ModelKind, ModelSpace};
 #[cfg(feature = "model-loader")]
 pub use crate::model_file::ModelBundle;
 pub use crate::source::{
     CODING_RGB8, CODING_RGBF32, CoefficientsView, EncoderFamily, JpegDctBlocks, QualityScale,
     Subsampling,
 };
-pub use how_far::{NoPulse, Stop, StopReason, Unstoppable};
-pub use whereat::At as Traced;
+#[cfg(feature = "upscale-core")]
+pub use crate::upscale::{UpscaleRequest, UpscaleWorkspace, Upscaler};
 
-/// Select a model tier.
+pub use how_far::{NoPulse, Pulse, Stop, StopReason, Unstoppable};
+pub use whereat::At;
+#[cfg(feature = "smart-jpeg-restoration")]
+pub use zenanalyze_api::{Offer, OwnedOffer};
+pub use zenpixels::{PixelBuf, PixelFormat, PixelView, PixelViewMut};
+
+/// Convenience result alias carrying a `whereat`-traced [`RestoreError`].
+pub type RestoreResult<T> = core::result::Result<T, At<RestoreError>>;
+
+/// Select a model compute tier.
 ///
 /// Current built-in routing calibration targets the embedded realtime model;
-/// other model weights need their own quality measurements. Runtime cost
-/// depends on the selected model and host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// other model weights carry their own calibration inside a `.zensr` container
+/// or require explicit `Routing::Always` / `Routing::Never`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Budget {
     /// Compact realtime tier (86,406 bytes of f16 weights for the embedded model).
     Realtime,
-    /// Caller-loaded quality-oriented tier.
+    /// Larger, slower quality-oriented tier (caller-loaded).
     Quality,
 }
 
+/// Worker-thread policy for tiled neural inference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Parallelism {
+    /// Run strictly on the calling thread (zero OS thread spawns).
+    #[default]
+    Single,
+    /// Spawn up to `n` worker threads (capped to the image's tile count).
+    Fixed(NonZeroUsize),
+    /// Choose automatically from `std::thread::available_parallelism()`,
+    /// capped to 4 workers to bound scratch memory and cache contention.
+    Auto,
+}
+
+impl Parallelism {
+    /// Resolve to a positive worker thread count (`>= 1`).
+    #[must_use]
+    pub fn resolve(self) -> usize {
+        match self {
+            Self::Single => 1,
+            Self::Fixed(n) => n.get(),
+            Self::Auto => std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4)),
+        }
+    }
+}
+
+/// Explicit memory, pixel, and concurrency limits enforced before allocating
+/// working buffers or decoding pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Limits {
+    max_bytes: Option<u64>,
+    max_pixels: Option<u64>,
+    max_threads: Option<usize>,
+}
+
+impl Limits {
+    /// Unrestricted limits (checked arithmetic and fallible allocation still apply).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            max_bytes: None,
+            max_pixels: None,
+            max_threads: None,
+        }
+    }
+
+    /// Reject requests whose estimated peak working-set exceeds `bytes`.
+    #[must_use]
+    pub const fn with_max_bytes(mut self, bytes: u64) -> Self {
+        self.max_bytes = Some(bytes);
+        self
+    }
+
+    /// Reject images with more than `pixels` output pixels (`width * height`).
+    #[must_use]
+    pub const fn with_max_pixels(mut self, pixels: u64) -> Self {
+        self.max_pixels = Some(pixels);
+        self
+    }
+
+    /// Cap worker thread count to at most `threads` (minimum 1).
+    #[must_use]
+    pub const fn with_max_threads(mut self, threads: usize) -> Self {
+        self.max_threads = Some(if threads == 0 { 1 } else { threads });
+        self
+    }
+
+    #[must_use]
+    pub const fn max_bytes(&self) -> Option<u64> {
+        self.max_bytes
+    }
+
+    #[must_use]
+    pub const fn max_pixels(&self) -> Option<u64> {
+        self.max_pixels
+    }
+
+    #[must_use]
+    pub const fn max_threads(&self) -> Option<usize> {
+        self.max_threads
+    }
+
+    #[cfg(any(feature = "jpeg-restoration-core", feature = "upscale-core"))]
+    pub(crate) fn check_pixels(&self, pixels: u64) -> Result<(), At<RestoreError>> {
+        if let Some(limit) = self.max_pixels
+            && pixels > limit
+        {
+            return Err(at!(RestoreError::LimitExceeded {
+                what: "pixels",
+                requested: pixels,
+                limit,
+            }));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "jpeg-restoration-core", feature = "upscale-core"))]
+    pub(crate) fn check_bytes(&self, bytes: u64) -> Result<(), At<RestoreError>> {
+        if let Some(limit) = self.max_bytes
+            && bytes > limit
+        {
+            return Err(at!(RestoreError::LimitExceeded {
+                what: "peak_bytes",
+                requested: bytes,
+                limit,
+            }));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "jpeg-restoration-core", feature = "upscale-core"))]
+    pub(crate) fn clamp_parallelism(&self, parallelism: Parallelism) -> Parallelism {
+        let Some(cap) = self.max_threads else {
+            return parallelism;
+        };
+        let resolved = parallelism.resolve().min(cap.max(1));
+        if resolved <= 1 {
+            Parallelism::Single
+        } else {
+            Parallelism::Fixed(NonZeroUsize::new(resolved).expect("resolved >= 2"))
+        }
+    }
+}
+
+/// Estimated peak working-set memory and effective worker thread count for a
+/// restoration or super-resolution request.
+///
+/// Covers `zensr`-owned planar buffers and per-worker tile scratch; codec-owned
+/// decode buffers and caller output buffers are separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResourceEstimate {
+    /// Estimated peak `zensr`-owned working-set bytes (planes + scratch).
+    pub peak_bytes: u64,
+    /// Estimated per-run tile/guard/chroma scratch bytes across active workers.
+    pub scratch_bytes: u64,
+    /// Effective worker thread count after capping to the tile grid.
+    pub threads: usize,
+}
+
+/// Errors returned by `zensr` restoration, model loading, and super-resolution.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RestoreError {
-    Probe(String),
-    Decode(String),
+    /// Failure reported by the caller's codec [`Source`](crate::source::Source),
+    /// preserving the original error chain.
+    Source(Box<dyn core::error::Error + Send + Sync>),
+    /// Invalid caller argument, geometry, stride, or tile configuration.
+    InvalidInput(&'static str),
+    /// Unsupported pixel layout, sample format, or color model.
     UnsupportedPixels(&'static str),
+    /// Model architecture, scale, or calibration incompatible with the request.
     UnsupportedModel(&'static str),
-    /// The requested [`Budget`] tier has no weights loaded.
+    /// The requested [`Budget`] tier has no weights loaded on this `Restorer`.
     TierNotLoaded,
     /// Invalid, corrupted, or incompatible `.zensr` model container.
     Model(String),
+    /// Feature-analysis failure during `Routing::Smart`.
+    Analysis(String),
+    /// Fallible heap allocation failed for the requested byte count.
+    OutOfMemory { requested: usize },
+    /// Caller-configured [`Limits`] prevented the request from running.
+    LimitExceeded {
+        what: &'static str,
+        requested: u64,
+        limit: u64,
+    },
     /// Cooperatively cancelled via `how-far`.
     Stopped(how_far::StopReason),
+}
+
+impl RestoreError {
+    /// Wrap any codec error into [`RestoreError::Source`].
+    #[must_use]
+    pub fn source(err: impl core::error::Error + Send + Sync + 'static) -> Self {
+        Self::Source(Box::new(err))
+    }
 }
 
 impl core::fmt::Display for RestoreError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            RestoreError::Probe(e) => write!(f, "probe: {e}"),
-            RestoreError::Decode(e) => write!(f, "decode: {e}"),
+            RestoreError::Source(e) => write!(f, "codec source error: {e}"),
+            RestoreError::InvalidInput(e) => write!(f, "invalid input: {e}"),
             RestoreError::UnsupportedPixels(e) => write!(f, "unsupported pixels: {e}"),
             RestoreError::UnsupportedModel(e) => write!(f, "unsupported model: {e}"),
             RestoreError::TierNotLoaded => {
                 write!(f, "no weights loaded for the requested budget tier")
             }
             RestoreError::Model(e) => write!(f, "model container: {e}"),
+            RestoreError::Analysis(e) => write!(f, "analysis error: {e}"),
+            RestoreError::OutOfMemory { requested } => {
+                write!(f, "out of memory allocating {requested} bytes")
+            }
+            RestoreError::LimitExceeded {
+                what,
+                requested,
+                limit,
+            } => write!(
+                f,
+                "limit exceeded for {what}: requested {requested} > limit {limit}"
+            ),
             RestoreError::Stopped(r) => write!(f, "stopped: {r}"),
         }
     }
 }
-impl std::error::Error for RestoreError {}
 
-/// Measured deployment rule for zenjpeg's deblocker under the model.
-/// Inputs are exact at the qualities where it matters (probe q5/8/12 verified
-/// error-free for turbo + mozjpeg on the eval corpus).
-#[cfg(feature = "jpeg-restoration-core")]
-pub fn policy_wants_auto(probe: &crate::source::JpegInfo) -> bool {
-    policy_wants_auto_at(probe, 9.5)
+impl std::error::Error for RestoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            RestoreError::Source(e) => Some(e.as_ref()),
+            _ => None,
+        }
+    }
 }
+
+// --- Internal policy helpers (not part of the stable 0.1 API) ---------------
 
 #[cfg(feature = "jpeg-restoration-core")]
 pub(crate) fn policy_wants_auto_at(probe: &crate::source::JpegInfo, max_quality: f32) -> bool {
-    !probe.encoder.is_cjpegli()
+    let q = probe.quality();
+    !probe.encoder().is_cjpegli()
         && matches!(
-            probe.quality.scale,
+            q.scale,
             QualityScale::IjgQuality | QualityScale::MozjpegQuality
         )
-        && probe.quality.value <= max_quality
+        && q.value <= max_quality
 }
 
-/// Family-conditional projection slack, calibrated 2026-07-25 on 1M luma
-/// coefficients per (encoder, q) cell (benchmarks/slack_calibration_*.tsv):
-/// round-to-nearest (turbo/IJG) p99 excess <=0.07Q; mozjpeg trellis p99
-/// <=0.23Q (max ~15Q on zeroed runs); jpegli/zenjpeg AQ p99 <=0.41Q (stored
-/// DQT understates per-block quantization).
-///
-/// **Unrecognised encoders get the WIDEST slack, not the narrowest** (fixed
-/// 2026-08-02).
 #[cfg(feature = "jpeg-restoration-core")]
-pub fn slack_for(probe: &crate::source::JpegInfo) -> f32 {
-    if probe.encoder.is_cjpegli() {
+pub(crate) fn slack_for(probe: &crate::source::JpegInfo) -> f32 {
+    let enc = probe.encoder();
+    if enc.is_cjpegli() {
         0.45
-    } else if probe.encoder == EncoderFamily::Mozjpeg {
+    } else if enc == EncoderFamily::Mozjpeg {
         0.35
-    } else if probe.encoder.is_round_to_nearest() {
+    } else if enc.is_round_to_nearest() {
         0.15
     } else {
-        // Unknown / unrecognised: assume the worst-behaved encoder we have
-        // calibrated, so the box is wide enough to contain the truth.
         0.45
     }
 }
 
-/// Family-conditional ABSOLUTE slack (coefficient units), calibrated
-/// 2026-07-26 per-quantizer-value at q88..q98 (1M coeffs/cell,
-/// benchmarks/slack_calibration_highq_*.tsv).
 #[cfg(feature = "jpeg-restoration-core")]
-pub fn slack_abs_for(probe: &crate::source::JpegInfo) -> f32 {
-    if probe.encoder.is_cjpegli() { 0.5 } else { 1.5 }
+pub(crate) fn slack_abs_for(probe: &crate::source::JpegInfo) -> f32 {
+    if probe.encoder().is_cjpegli() {
+        0.5
+    } else {
+        1.5
+    }
 }
 
-/// Identity gate calibrated for the realtime model on an image-separated split.
-/// A tail cell is harmful when at least half its calibration observations
-/// lose more than 0.1 SSIM2 after projection. Only a contiguous harmful tail
-/// sets a gate. Family distinctions use the probe after record correction;
-/// unknown quality-family encoders use the IJG fallback. Unmeasured chroma
-/// geometries retain the subsampled threshold. Evidence and held-out results:
-/// `benchmarks/ship_rt24i_canon4_2026-11-04.md`.
-#[cfg(feature = "jpeg-restoration-core")]
-pub fn policy_high_q_identity(probe: &crate::source::JpegInfo) -> bool {
-    policy_high_q_identity_with_margin(probe, 0.0)
-}
-
-/// Luma-relative chroma geometry from the probe: `Some(true)` for 4:4:4,
-/// `Some(false)` for 4:2:0, `None` for 4:2:2, 4:4:0, grayscale and anything
-/// else. Separated out so the mapping is testable without model weights.
 #[cfg(feature = "jpeg-restoration-core")]
 pub(crate) fn chroma_full_of(probe: &crate::source::JpegInfo) -> Option<bool> {
-    match probe.subsampling {
+    match probe.subsampling() {
         Subsampling::S444 => Some(true),
         Subsampling::S420 => Some(false),
         _ => None,
     }
 }
 
-/// As [`policy_high_q_identity`], but shifted `margin` points earlier.
-///
-/// The two scales run in opposite directions — IJG quality rises with fidelity
-/// while Butteraugli distance falls — so a positive margin lowers the quality
-/// threshold and raises the distance one.
 #[cfg(feature = "jpeg-restoration-core")]
-pub fn policy_high_q_identity_with_margin(probe: &crate::source::JpegInfo, margin: f32) -> bool {
+pub(crate) fn policy_high_q_identity_with_margin(
+    probe: &crate::source::JpegInfo,
+    margin: f32,
+) -> bool {
     policy_high_q_identity_with_gates(
         probe,
         margin,
@@ -243,20 +422,21 @@ pub(crate) fn policy_high_q_identity_with_gates(
     gates: [f32; 6],
 ) -> bool {
     let _ = record::is_recorded(probe);
-    let full_chroma = probe.subsampling == Subsampling::S444;
-    match probe.quality.scale {
+    let full_chroma = probe.subsampling() == Subsampling::S444;
+    let q = probe.quality();
+    match q.scale {
         QualityScale::IjgQuality | QualityScale::MozjpegQuality => {
-            let mozjpeg = probe.encoder == EncoderFamily::Mozjpeg;
+            let mozjpeg = probe.encoder() == EncoderFamily::Mozjpeg;
             let threshold = match (mozjpeg, full_chroma) {
                 (false, false) => gates[0],
                 (false, true) => gates[1],
                 (true, false) => gates[2],
                 (true, true) => gates[3],
             };
-            probe.quality.value >= threshold - margin
+            q.value >= threshold - margin
         }
         QualityScale::ButteraugliDistance => {
-            probe.quality.value <= (if full_chroma { gates[5] } else { gates[4] }) + margin
+            q.value <= (if full_chroma { gates[5] } else { gates[4] }) + margin
         }
         _ => false,
     }
@@ -264,61 +444,41 @@ pub(crate) fn policy_high_q_identity_with_gates(
 
 #[cfg(feature = "jpeg-restoration-core")]
 #[derive(Clone, Copy, Debug)]
-#[non_exhaustive]
-pub enum Projection {
-    /// No projection (pixel pipeline only).
+pub(crate) enum Projection {
     Off,
-    /// Project luma always; 4:4:4 chroma via the direct box clamp, 4:2:0
-    /// chroma via exact one-pass back-projection on the half-res lattice.
-    /// Slack comes from `slack_for(probe)` (family-calibrated).
-    /// (4:2:2 / 4:4:0 chroma is left unprojected for now.)
     Auto,
-    /// As Auto but with an explicit slack override.
+    #[cfg_attr(not(feature = "model-loader"), allow(dead_code))]
     Fixed(ProjectionConfig),
 }
 
 #[cfg(feature = "jpeg-restoration-core")]
-#[non_exhaustive]
-pub struct RestoreConfig {
-    pub guard: GuardConfig,
-    pub projection: Projection,
-    /// Apply the measured deblock policy (Auto at Annex-K q<=9). When false,
-    /// decode is always pixel-exact (DeblockMode::Off).
-    pub deblock_policy: bool,
-    /// Skip the model on the calibrated harmful high-quality tail —
-    /// measured: the model loses to identity there (`policy_high_q_identity`).
-    pub high_q_identity: bool,
-    /// Shifts the near-pristine gate earlier, in quality points (or, on the
-    /// Butteraugli scale, in distance).
-    pub high_q_margin: f32,
-    pub threads: usize,
-    /// Tile size for the model runner; 0 = auto.
-    pub tile: usize,
+pub(crate) struct RestoreConfig {
+    pub(crate) guard: GuardConfig,
+    pub(crate) projection: Projection,
+    pub(crate) deblock_policy: bool,
+    pub(crate) high_q_identity: bool,
+    pub(crate) high_q_margin: f32,
+    pub(crate) threads: usize,
+    pub(crate) tile: usize,
     pub(crate) deblock_max_quality: f32,
     pub(crate) model_gates: Option<[f32; 6]>,
 }
 
 #[cfg(feature = "jpeg-restoration-core")]
 impl RestoreConfig {
-    /// Builder-style helpers (the struct is `#[non_exhaustive]`; construct via
-    /// `RestoreConfig::default()` and adjust).
-    pub fn with_threads(mut self, threads: usize) -> Self {
+    pub(crate) fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads;
         self
     }
-    pub fn with_projection(mut self, p: Projection) -> Self {
+    pub(crate) fn with_projection(mut self, p: Projection) -> Self {
         self.projection = p;
         self
     }
-    pub fn with_deblock_policy(mut self, on: bool) -> Self {
-        self.deblock_policy = on;
-        self
-    }
-    pub fn with_high_q_identity(mut self, on: bool) -> Self {
+    pub(crate) fn with_high_q_identity(mut self, on: bool) -> Self {
         self.high_q_identity = on;
         self
     }
-    pub fn with_high_q_margin(mut self, margin: f32) -> Self {
+    pub(crate) fn with_high_q_margin(mut self, margin: f32) -> Self {
         self.high_q_margin = margin;
         self
     }
@@ -342,58 +502,25 @@ impl Default for RestoreConfig {
 }
 
 #[cfg(feature = "jpeg-restoration-core")]
-#[derive(Debug, Default, Clone)]
-#[non_exhaustive]
-pub struct RestoreReport {
-    pub encoder_family: String,
-    pub est_quality: f32,
-    pub quality_scale: String,
-    pub used_deblock_auto: bool,
-    /// Luma-relative chroma geometry: `Some(true)` for 4:4:4, `Some(false)`
-    /// for 4:2:0, `None` for anything else.
-    pub chroma_full: Option<bool>,
-    /// True when the high-q identity gate skipped the model (output is the
-    /// plain decode).
-    pub skipped_model_high_q: bool,
-    pub guard: GuardReport,
-    /// Per-projected-plane reports (Y, then Cb/Cr when projected).
-    pub projection: Vec<ProjectionReport>,
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct RestoreReport {
+    pub(crate) encoder_family: EncoderFamily,
+    pub(crate) quality: crate::source::Quality,
+    pub(crate) subsampling: Subsampling,
+    pub(crate) used_deblock_auto: bool,
+    pub(crate) skipped_model_high_q: bool,
+    pub(crate) guard: GuardReport,
+    /// Per-component projection clamped fractions (`[Y, Cb, Cr]`).
+    pub(crate) clamped_fraction: [Option<f32>; 3],
+    pub(crate) projected_count: u8,
+    pub(crate) projection_failure: Option<crate::api::NotProjected>,
 }
 
-/// Planar RGB f32 output ([3, h, w], values in [0,1]) + provenance report.
-#[cfg(feature = "jpeg-restoration-core")]
-#[non_exhaustive]
-pub struct Restored {
-    pub planes: Vec<f32>,
-    pub width: usize,
-    pub height: usize,
-    pub report: RestoreReport,
-}
-
-#[cfg(feature = "jpeg-restoration-core")]
-impl Restored {
-    /// Interleaved RGB8 convenience view.
-    pub fn to_rgb8(&self) -> Vec<u8> {
-        let plane = self.width * self.height;
-        let mut out = vec![0u8; 3 * plane];
-        for i in 0..plane {
-            for c in 0..3 {
-                out[i * 3 + c] = (self.planes[c * plane + i] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-            }
-        }
-        out
-    }
-}
-
-/// How a coefficient plane's block grid relates to the full-res image.
 #[cfg(feature = "jpeg-restoration-core")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlaneGeometry {
-    /// Covers the image at full resolution (luma, or 4:4:4 chroma).
     Full,
-    /// Half resolution in BOTH axes (4:2:0 chroma).
     HalfBoth,
-    /// Anything else (4:2:2 / 4:4:0 half-one-axis, exotic factors).
     Other,
 }
 
@@ -403,8 +530,8 @@ fn plane_geometry(
     v_samp: u8,
     coefficients: &crate::source::CoefficientsView<'_>,
 ) -> PlaneGeometry {
-    let max_h = coefficients.iter().map(|c| c.h_samp).max().unwrap_or(0);
-    let max_v = coefficients.iter().map(|c| c.v_samp).max().unwrap_or(0);
+    let max_h = coefficients.iter().map(|c| c.h_samp()).max().unwrap_or(0);
+    let max_v = coefficients.iter().map(|c| c.v_samp()).max().unwrap_or(0);
     if max_h == 0 || max_v == 0 || h_samp == 0 || v_samp == 0 {
         return PlaneGeometry::Other;
     }
@@ -419,8 +546,22 @@ fn plane_geometry(
 }
 
 #[cfg(feature = "jpeg-restoration-core")]
+fn try_resize_f32(buf: &mut Vec<f32>, len: usize) -> Result<(), At<RestoreError>> {
+    if buf.len() < len {
+        let extra = len - buf.len();
+        buf.try_reserve(extra).map_err(|_| {
+            at!(RestoreError::OutOfMemory {
+                requested: len.saturating_mul(core::mem::size_of::<f32>()),
+            })
+        })?;
+    }
+    buf.resize(len, 0.0);
+    Ok(())
+}
+
+#[cfg(feature = "jpeg-restoration-core")]
 pub(crate) fn restore_prepared_into(
-    model: &AdoptedModel,
+    model: Option<&AdoptedModel>,
     cfg: &RestoreConfig,
     skip_model: bool,
     prepared: &mut dyn source::Source,
@@ -428,45 +569,34 @@ pub(crate) fn restore_prepared_into(
     pulse: &dyn Pulse,
 ) -> Result<(), At<RestoreError>> {
     pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
-    if model.scale != 1 {
+    if let Some(m) = model
+        && m.scale() != 1
+    {
         return Err(at!(RestoreError::UnsupportedModel(
-            "restore_jpeg is the x1 pipeline",
+            "JPEG restoration requires a x1 model",
         )));
     }
 
-    // Reset reusable RestoreReport fields in place without reallocating capacity.
-    ws.restore_report.encoder_family.clear();
-    ws.restore_report.quality_scale.clear();
-    ws.restore_report.used_deblock_auto = false;
-    ws.restore_report.chroma_full = None;
-    ws.restore_report.skipped_model_high_q = false;
-    ws.restore_report.guard = GuardReport::default();
-    ws.restore_report.projection.clear();
+    // Reset reusable RestoreReport fields in place.
+    ws.restore_report = RestoreReport::default();
 
-    // 1. fingerprint + deblock policy (read directly from `&JpegInfo` without cloning Strings)
+    // 1. Fingerprint, identity gate, and deblock policy.
+    // Evaluate `skip_high_q` BEFORE deciding `want_auto`, so ANY skipped image
+    // (`Unchanged`) ALWAYS uses `DecodeMode::Plain` and reports `deblocked = false`.
     let (want_auto, skip_high_q, pcfg) = {
         let probe = prepared.info();
-        let recorded = record::is_recorded(probe);
-        ws.restore_report
-            .encoder_family
-            .push_str(probe.encoder.as_str());
-        if recorded {
-            ws.restore_report.encoder_family.push_str(" (recorded)");
-        }
-        ws.restore_report.est_quality = probe.quality.value;
-        ws.restore_report
-            .quality_scale
-            .push_str(probe.quality.scale.as_str());
-        ws.restore_report.chroma_full = chroma_full_of(probe);
-        let want_auto = !skip_model
-            && cfg.deblock_policy
-            && policy_wants_auto_at(probe, cfg.deblock_max_quality);
-        ws.restore_report.used_deblock_auto = want_auto;
+        ws.restore_report.encoder_family = probe.encoder();
+        ws.restore_report.quality = probe.quality();
+        ws.restore_report.subsampling = probe.subsampling();
         let high_q = match cfg.model_gates {
             Some(gates) => policy_high_q_identity_with_gates(probe, cfg.high_q_margin, gates),
             None => policy_high_q_identity_with_margin(probe, cfg.high_q_margin),
         };
         let skip_high_q = skip_model || (cfg.high_q_identity && high_q);
+        let want_auto = !skip_high_q
+            && cfg.deblock_policy
+            && policy_wants_auto_at(probe, cfg.deblock_max_quality);
+        ws.restore_report.used_deblock_auto = want_auto;
         let pcfg = match cfg.projection {
             Projection::Off => None,
             Projection::Auto => Some(
@@ -484,10 +614,7 @@ pub(crate) fn restore_prepared_into(
         source::DecodeMode::Plain
     };
     prepared
-        .prepare(source::Needs {
-            pixels: Some(mode),
-            coefficients: false,
-        })
+        .prepare(source::Needs::pixels_only(mode), pulse)
         .at()?;
     let dec = prepared.pixels(mode).at()?;
     let (w32, h32) = dec.dimensions();
@@ -495,57 +622,57 @@ pub(crate) fn restore_prepared_into(
     if w == 0 || h == 0 {
         return Err(at!(RestoreError::UnsupportedPixels("empty RGB geometry")));
     }
-    let px = dec.data;
-    let required = (h - 1)
-        .checked_mul(dec.stride)
-        .and_then(|n| n.checked_add(w * 3));
-    if dec.stride < w * 3 || required.is_none_or(|n| n > px.len()) {
-        return Err(at!(RestoreError::UnsupportedPixels(
-            "expected strided RGB8"
-        )));
-    }
-    let plane = w * h;
-    let total = 3 * plane;
-    ws.buf_a.resize(total, 0.0);
+    let px = dec.data();
+    let stride = dec.stride();
+    let plane = w
+        .checked_mul(h)
+        .ok_or_else(|| at!(RestoreError::InvalidInput("image dimensions overflow")))?;
+    let total = 3usize
+        .checked_mul(plane)
+        .ok_or_else(|| at!(RestoreError::InvalidInput("planar pixel buffer overflow")))?;
+    try_resize_f32(&mut ws.buf_a, total)?;
     for y in 0..h {
-        let row = &px[y * dec.stride..y * dec.stride + w * 3];
+        if y & 63 == 0 {
+            pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
+        }
+        let row = &px[y * stride..y * stride + w * 3];
+        let off = y * w;
         for x in 0..w {
-            ws.buf_a[y * w + x] = row[x * 3] as f32 / 255.0;
-            ws.buf_a[plane + y * w + x] = row[x * 3 + 1] as f32 / 255.0;
-            ws.buf_a[2 * plane + y * w + x] = row[x * 3 + 2] as f32 / 255.0;
+            ws.buf_a[off + x] = row[x * 3] as f32 / 255.0;
+            ws.buf_a[plane + off + x] = row[x * 3 + 1] as f32 / 255.0;
+            ws.buf_a[2 * plane + off + x] = row[x * 3 + 2] as f32 / 255.0;
         }
     }
-    ws.width = w;
-    ws.height = h;
+    ws.width = w32;
+    ws.height = h32;
 
-    // 2b. high-q identity gate
+    // 2. Skip model (Never / Auto / Smart / UnsupportedColorModel / NearPristine).
     if skip_high_q {
         ws.restore_report.skipped_model_high_q = !skip_model;
         return Ok(());
     }
 
+    let model = model.ok_or_else(|| at!(RestoreError::TierNotLoaded))?;
     pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
 
-    // 3. model space
+    // 3. Model colour space.
     let ycbcr_native = model.space() == ModelSpace::Ycbcr;
     if ycbcr_native {
         rgb_to_ycbcr_planes_inplace(&mut ws.buf_a[..total], plane);
     }
 
-    // 4. guarded model
-    ws.buf_b.resize(total, 0.0);
-    model
-        .upscale_tiled_with_pulse(
-            &ws.buf_a[..total],
-            h,
-            w,
-            cfg.threads,
-            cfg.tile,
-            &mut ws.buf_b[..total],
-            &mut ws.model_ws,
-            pulse,
-        )
-        .map_err_at(RestoreError::Stopped)?;
+    // 4. Guarded CNN inference.
+    try_resize_f32(&mut ws.buf_b, total)?;
+    model.upscale_tiled_checked(
+        &ws.buf_a[..total],
+        h,
+        w,
+        cfg.threads,
+        cfg.tile,
+        &mut ws.buf_b[..total],
+        &mut ws.model_ws,
+        pulse,
+    )?;
     pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
     ws.restore_report.guard = guarded_merge_with_scratch(
         &mut ws.buf_b[..total],
@@ -557,60 +684,84 @@ pub(crate) fn restore_prepared_into(
         &mut ws.guard_scratch,
     );
 
-    // 5. quantization-consistency projection
+    // 5. Quantization-consistency projection with full hostile-Source validation.
     if !ycbcr_native {
         rgb_to_ycbcr_planes_inplace(&mut ws.buf_b[..total], plane);
     }
     if let Some(pcfg) = pcfg {
         pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
         prepared
-            .prepare(source::Needs {
-                pixels: None,
-                coefficients: true,
-            })
+            .prepare(source::Needs::coefficients_only(), pulse)
             .at()?;
-        let coeffs = prepared.coefficients_view().at()?;
-        let ncomp = coeffs.total_components();
-        let projectable = ncomp == 1 || ncomp == 3;
-        for (ci, comp) in coeffs
-            .iter()
-            .enumerate()
-            .take(if projectable { 3 } else { 0 })
-        {
-            pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
-            let Some(qt) = coeffs.quant_table_natural(comp.quant_table_idx) else {
-                continue;
-            };
-            let cv = CoeffView {
-                coeffs: comp.coeffs,
-                blocks_wide: comp.blocks_wide,
-                blocks_high: comp.blocks_high,
-                order: CoeffOrder::Zigzag,
-                quant: qt,
-            };
-            let target = &mut ws.buf_b[ci * plane..(ci + 1) * plane];
-            match plane_geometry(comp.h_samp, comp.v_samp, &coeffs) {
-                PlaneGeometry::Full => {
-                    ws.restore_report
-                        .projection
-                        .push(project_plane(target, w, h, &cv, &pcfg));
+        match prepared.coefficients_view().at()? {
+            None => {
+                ws.restore_report.projection_failure =
+                    Some(crate::api::NotProjected::MissingCoefficients);
+            }
+            Some(coeffs) => {
+                let ncomp = coeffs.total_components();
+                let projectable = ncomp == 1 || ncomp == 3;
+                if !projectable {
+                    ws.restore_report.projection_failure =
+                        Some(crate::api::NotProjected::ChromaGeometry);
+                } else {
+                    for (ci, comp) in coeffs.iter().enumerate().take(3) {
+                        pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
+                        let Some(qt) = coeffs.quant_table_natural(comp.quant_table_idx()) else {
+                            ws.restore_report.projection_failure =
+                                Some(crate::api::NotProjected::InvalidCoefficients);
+                            continue;
+                        };
+                        if qt.contains(&0) {
+                            ws.restore_report.projection_failure =
+                                Some(crate::api::NotProjected::InvalidCoefficients);
+                            continue;
+                        }
+                        let geom = plane_geometry(comp.h_samp(), comp.v_samp(), &coeffs);
+                        let (req_w, req_h) = match geom {
+                            PlaneGeometry::Full => (w, h),
+                            PlaneGeometry::HalfBoth => (w.div_ceil(2), h.div_ceil(2)),
+                            PlaneGeometry::Other => {
+                                ws.restore_report.projection_failure =
+                                    Some(crate::api::NotProjected::ChromaGeometry);
+                                continue;
+                            }
+                        };
+                        let grid_w = comp.blocks_wide().saturating_mul(8);
+                        let grid_h = comp.blocks_high().saturating_mul(8);
+                        if grid_w < req_w || grid_h < req_h {
+                            ws.restore_report.projection_failure =
+                                Some(crate::api::NotProjected::InvalidCoefficients);
+                            continue;
+                        }
+                        let cv = CoeffView {
+                            coeffs: comp.coeffs(),
+                            blocks_wide: comp.blocks_wide(),
+                            blocks_high: comp.blocks_high(),
+                            order: CoeffOrder::Zigzag,
+                            quant: qt,
+                        };
+                        let target = &mut ws.buf_b[ci * plane..(ci + 1) * plane];
+                        let rep = match geom {
+                            PlaneGeometry::Full => project_plane(target, w, h, &cv, &pcfg),
+                            PlaneGeometry::HalfBoth => project_chroma_420_with_scratch(
+                                target,
+                                w,
+                                h,
+                                &cv,
+                                &pcfg,
+                                &mut ws.chroma_scratch,
+                            ),
+                            PlaneGeometry::Other => unreachable!(),
+                        };
+                        ws.restore_report.clamped_fraction[ci] = Some(rep.clamped_frac);
+                        ws.restore_report.projected_count += 1;
+                    }
                 }
-                PlaneGeometry::HalfBoth => {
-                    ws.restore_report
-                        .projection
-                        .push(project_chroma_420_with_scratch(
-                            target,
-                            w,
-                            h,
-                            &cv,
-                            &pcfg,
-                            &mut ws.chroma_scratch,
-                        ));
-                }
-                PlaneGeometry::Other => {}
             }
         }
     }
+    pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
     ycbcr_to_rgb_planes_inplace(&mut ws.buf_b[..total], plane);
     core::mem::swap(&mut ws.buf_a, &mut ws.buf_b);
     Ok(())

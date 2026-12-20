@@ -727,253 +727,6 @@ macro_rules! define_kernels {
             ///   run covers the same pixels, at the same in-tile positions, as in
             ///   a whole-image run. (An F(2x2,3x3) output's formula depends on
             ///   its position in the tile, and its bits on the whole 4x4 input
-            ///   patch, so a grid anchored at the buffer made tiled and whole
-            ///   runs disagree.)
-            /// - Tiles reaching into the 1-pixel border frame or past the buffer
-            ///   store only their interior pixels; the patch reads zeros outside
-            ///   the buffer. The border frame is the scalar direct conv.
-            /// - Every row of tiles, however short, goes through the same vector
-            ///   code, with lanes past the last tile zero-padded and unstored.
-            /// - The transform-domain GEMM uses one-rounding `mul_add_portable`.
-            ///
-            /// A tiled caller must keep pixels within 2 of a buffer edge out of
-            /// the region it keeps (see `AdoptedModel::halo`).
-            #[cfg(test)]
-            #[inline(always)]
-            #[allow(clippy::too_many_arguments)]
-            pub(crate) fn wino_mid<T: Backend>(
-                token: T,
-                inp: &[f32],
-                cin: usize,
-                uq: &[f32],
-                raw: &[f32],
-                bias: &[f32],
-                out: &mut [f32],
-                cout: usize,
-                h: usize,
-                wd: usize,
-                cs: usize,
-                ox: usize,
-                oy: usize,
-            ) {
-                let mut wino_buf = Vec::new();
-                wino_mid_with_scratch(
-                    token,
-                    inp,
-                    cin,
-                    uq,
-                    raw,
-                    bias,
-                    out,
-                    cout,
-                    h,
-                    wd,
-                    cs,
-                    ox,
-                    oy,
-                    &mut wino_buf,
-                );
-            }
-
-            #[inline(always)]
-            #[allow(clippy::too_many_arguments)]
-            pub(crate) fn wino_mid_with_scratch<T: Backend>(
-                token: T,
-                inp: &[f32],
-                cin: usize,
-                uq: &[f32],
-                raw: &[f32],
-                bias: &[f32],
-                out: &mut [f32],
-                cout: usize,
-                h: usize,
-                wd: usize,
-                cs: usize,
-                ox: usize,
-                oy: usize,
-                wino_buf: &mut Vec<f32>,
-            ) {
-                const W: usize = $w;
-                if h == 0 || wd == 0 {
-                    return;
-                }
-                // Border frame: scalar direct conv, the same at every position.
-                for oc in 0..cout {
-                    for x in 0..wd {
-                        out[oc * cs + x] = super::super::wino::direct_px(
-                            inp, cin, raw, bias[oc], oc, 0, x, h, wd, cs,
-                        );
-                        let y = h - 1;
-                        out[oc * cs + y * wd + x] = super::super::wino::direct_px(
-                            inp, cin, raw, bias[oc], oc, y, x, h, wd, cs,
-                        );
-                    }
-                    for y in 1..h.saturating_sub(1) {
-                        out[oc * cs + y * wd] = super::super::wino::direct_px(
-                            inp, cin, raw, bias[oc], oc, y, 0, h, wd, cs,
-                        );
-                        let x = wd - 1;
-                        out[oc * cs + y * wd + x] = super::super::wino::direct_px(
-                            inp, cin, raw, bias[oc], oc, y, x, h, wd, cs,
-                        );
-                    }
-                }
-                if h < 3 || wd < 3 {
-                    return; // no interior pixels
-                }
-                // Tile j covers buffer columns 2j + xa and 2j + xa + 1 (xa = 1 when
-                // column 0 is at an even image x); tile i covers rows 2i + ya and
-                // 2i + ya + 1. Every tile touching an interior pixel is computed.
-                let (xa, ya) = (1 - (ox & 1), 1 - (oy & 1));
-                let nt = (wd - 2 - xa) / 2 + 1;
-                let nty = (h - 2 - ya) / 2 + 1;
-                let nblk = nt.div_ceil(W);
-                let ntp = nblk * W;
-                // Even/odd-deinterleaved patch columns: patch column k of tile j
-                // is buffer column 2j + xa - 1 + k, i.e. E[j], O[j], E[j+1], O[j+1].
-                let half = ntp + 1;
-                let eo_len = cin * 4 * 2 * half;
-                let vb_len = 16 * cin * ntp;
-                let mb_len = 16 * cout * ntp;
-                let need = eo_len + vb_len + mb_len;
-                if wino_buf.len() < need {
-                    wino_buf.resize(need, 0.0);
-                }
-                let scratch = &mut wino_buf[..need];
-                scratch.fill(0.0);
-                let (eo, rest) = scratch.split_at_mut(eo_len);
-                let (vb, mb) = rest.split_at_mut(vb_len);
-                for ti in 0..nty {
-                    let y0 = 2 * ti + ya;
-                    for ic in 0..cin {
-                        for r in 0..4 {
-                            let be = ((ic * 4 + r) * 2) * half;
-                            let bo = be + half;
-                            // patch row r is buffer row y0 - 1 + r
-                            let yy = (y0 + r).checked_sub(1).filter(|&y| y < h);
-                            for i in 0..half {
-                                for (k, base) in [(2 * i, be), (2 * i + 1, bo)] {
-                                    // buffer column k + xa - 1
-                                    let v = match (yy, (k + xa).checked_sub(1)) {
-                                        (Some(y), Some(x)) if x < wd => inp[ic * cs + y * wd + x],
-                                        _ => 0.0,
-                                    };
-                                    eo[base + i] = v;
-                                }
-                            }
-                        }
-                    }
-                    // phase 1: input transform for every block of tiles
-                    for bi in 0..nblk {
-                        let lane0 = bi * W;
-                        for ic in 0..cin {
-                            let mut d = [[V::<T>::splat_t(token, 0.0); 4]; 4];
-                            for r in 0..4 {
-                                let be = ((ic * 4 + r) * 2) * half;
-                                let bo = be + half;
-                                d[r][0] = V::<T>::from_slice_t(token, &eo[be + lane0..]);
-                                d[r][1] = V::<T>::from_slice_t(token, &eo[bo + lane0..]);
-                                d[r][2] = V::<T>::from_slice_t(token, &eo[be + lane0 + 1..]);
-                                d[r][3] = V::<T>::from_slice_t(token, &eo[bo + lane0 + 1..]);
-                            }
-                            let mut t = [[V::<T>::splat_t(token, 0.0); 4]; 4];
-                            for c in 0..4 {
-                                t[0][c] = d[0][c] - d[2][c];
-                                t[1][c] = d[1][c] + d[2][c];
-                                t[2][c] = d[2][c] - d[1][c];
-                                t[3][c] = d[1][c] - d[3][c];
-                            }
-                            for r in 0..4 {
-                                let vr = [
-                                    t[r][0] - t[r][2],
-                                    t[r][1] + t[r][2],
-                                    t[r][2] - t[r][1],
-                                    t[r][1] - t[r][3],
-                                ];
-                                for c in 0..4 {
-                                    let o = ((r * 4 + c) * cin + ic) * ntp + lane0;
-                                    let dst: &mut [f32; W] =
-                                        (&mut vb[o..o + W]).try_into().unwrap();
-                                    vr[c].store(dst);
-                                }
-                            }
-                        }
-                    }
-                    // phase 2: GEMM — each U quad amortized over the whole row
-                    for p in 0..16 {
-                        let upb = p * (cout / 4) * cin * 4;
-                        let vpb = p * cin * ntp;
-                        let mpb = p * cout * ntp;
-                        for q in 0..cout / 4 {
-                            for bi in 0..nblk {
-                                let lane0 = bi * W;
-                                let mut acc = [V::<T>::splat_t(token, 0.0); 4];
-                                for ic in 0..cin {
-                                    let vv =
-                                        V::<T>::from_slice_t(token, &vb[vpb + ic * ntp + lane0..]);
-                                    let w4: &[f32; 4] = (&uq
-                                        [upb + (q * cin + ic) * 4..upb + (q * cin + ic) * 4 + 4])
-                                        .try_into()
-                                        .unwrap();
-                                    for ob in 0..4 {
-                                        acc[ob] =
-                                            cnn_madd!(vv, V::<T>::splat_t(token, w4[ob]), acc[ob],);
-                                    }
-                                }
-                                for ob in 0..4 {
-                                    let o = mpb + (q * 4 + ob) * ntp + lane0;
-                                    let dst: &mut [f32; W] =
-                                        (&mut mb[o..o + W]).try_into().unwrap();
-                                    acc[ob].store(dst);
-                                }
-                            }
-                        }
-                    }
-                    // phase 3: inverse transform + bias; store interior pixels only
-                    for oc in 0..cout {
-                        let bv = V::<T>::splat_t(token, bias[oc]);
-                        for bi in 0..nblk {
-                            let lane0 = bi * W;
-                            let mut mm = [V::<T>::splat_t(token, 0.0); 16];
-                            for (p, m) in mm.iter_mut().enumerate() {
-                                *m = V::<T>::from_slice_t(
-                                    token,
-                                    &mb[(p * cout + oc) * ntp + lane0..],
-                                );
-                            }
-                            let mut t0 = [V::<T>::splat_t(token, 0.0); 4];
-                            let mut t1 = [V::<T>::splat_t(token, 0.0); 4];
-                            for c in 0..4 {
-                                t0[c] = mm[c] + mm[4 + c] + mm[8 + c];
-                                t1[c] = mm[4 + c] - mm[8 + c] - mm[12 + c];
-                            }
-                            let ytile = [
-                                t0[0] + t0[1] + t0[2] + bv,
-                                t0[1] - t0[2] - t0[3] + bv,
-                                t1[0] + t1[1] + t1[2] + bv,
-                                t1[1] - t1[2] - t1[3] + bv,
-                            ];
-                            let mut tmp = [[0.0f32; W]; 4];
-                            for (i, y) in ytile.iter().enumerate() {
-                                y.store(&mut tmp[i]);
-                            }
-                            for tt in 0..W.min(nt - lane0) {
-                                let x0 = 2 * (lane0 + tt) + xa;
-                                for (k, (dy, dx)) in [(0usize, 0usize), (0, 1), (1, 0), (1, 1)]
-                                    .into_iter()
-                                    .enumerate()
-                                {
-                                    let (y, x) = (y0 + dy, x0 + dx);
-                                    if (1..h - 1).contains(&y) && (1..wd - 1).contains(&x) {
-                                        out[oc * cs + y * wd + x] = tmp[k][tt];
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             #[cfg(feature = "upscale-core")]
             #[inline(always)]
             #[allow(clippy::too_many_arguments)]
@@ -1186,40 +939,6 @@ mod sealed {
             cs: usize,
             pin_buf: &mut Vec<f32>,
         );
-        #[cfg(test)]
-        #[allow(clippy::too_many_arguments)]
-        fn wino_mid(
-            self,
-            inp: &[f32],
-            cin: usize,
-            uq: &[f32],
-            raw: &[f32],
-            bias: &[f32],
-            out: &mut [f32],
-            cout: usize,
-            h: usize,
-            wd: usize,
-            cs: usize,
-            ox: usize,
-            oy: usize,
-        );
-        #[allow(clippy::too_many_arguments)]
-        fn wino_mid_with_scratch(
-            self,
-            inp: &[f32],
-            cin: usize,
-            uq: &[f32],
-            raw: &[f32],
-            bias: &[f32],
-            out: &mut [f32],
-            cout: usize,
-            h: usize,
-            wd: usize,
-            cs: usize,
-            ox: usize,
-            oy: usize,
-            wino_buf: &mut Vec<f32>,
-        );
         #[cfg(feature = "upscale-core")]
         #[allow(clippy::too_many_arguments)]
         fn forward(
@@ -1307,46 +1026,6 @@ mod sealed {
                         self, inp, cin, packed, bias, out, cout, h, wd, cs, pin_buf,
                     );
                 }
-                #[cfg(test)]
-                #[inline(always)]
-                fn wino_mid(
-                    self,
-                    inp: &[f32],
-                    cin: usize,
-                    uq: &[f32],
-                    raw: &[f32],
-                    bias: &[f32],
-                    out: &mut [f32],
-                    cout: usize,
-                    h: usize,
-                    wd: usize,
-                    cs: usize,
-                    ox: usize,
-                    oy: usize,
-                ) {
-                    $mod::wino_mid(self, inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy);
-                }
-                #[inline(always)]
-                fn wino_mid_with_scratch(
-                    self,
-                    inp: &[f32],
-                    cin: usize,
-                    uq: &[f32],
-                    raw: &[f32],
-                    bias: &[f32],
-                    out: &mut [f32],
-                    cout: usize,
-                    h: usize,
-                    wd: usize,
-                    cs: usize,
-                    ox: usize,
-                    oy: usize,
-                    wino_buf: &mut Vec<f32>,
-                ) {
-                    $mod::wino_mid_with_scratch(
-                        self, inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy, wino_buf,
-                    );
-                }
                 #[cfg(feature = "upscale-core")]
                 #[inline(always)]
                 fn forward(
@@ -1372,7 +1051,7 @@ mod sealed {
     impl_spanf_tier!(
         k16,
         X64V4Token,
-        #[cfg(all(target_arch = "x86_64", feature = "tier_v4"))]
+        #[cfg(all(target_arch = "x86_64", feature = "__tier_v4"))]
     );
     impl_spanf_tier!(
         k16,
@@ -1397,7 +1076,7 @@ pub fn silu_dispatch(data: &mut [f32]) {
     );
 }
 
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 fn prelu_lay(
     token: Token,
     data: &mut [f32],
@@ -1419,7 +1098,7 @@ pub(crate) fn prelu_dispatch(
         prelu_lay(data, slopes, channels, plane, cs),
         [
             v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
+            v4_t(cfg(__tier_v4)),
             v3_t,
             neon_t,
             wasm128_t,
@@ -1431,7 +1110,7 @@ pub(crate) fn prelu_dispatch(
 // --- packed-weight kernel families for adopted graphs ----------------------
 
 #[cfg(test)]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn conv3x3_lay(
     token: Token,
@@ -1449,13 +1128,13 @@ fn conv3x3_lay(
 }
 
 #[cfg(feature = "upscale-core")]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 fn gate_lay(token: Token, a: &[f32], skip: &[f32], out: &mut [f32]) {
     <Token as sealed::SpanfTier>::gate(token, a, skip, out);
 }
 
 #[cfg(feature = "upscale-core")]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn conv1x1_gen_lay(
     token: Token,
@@ -1473,7 +1152,7 @@ fn conv1x1_gen_lay(
     );
 }
 
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn conv3x3_scratch_lay(
     token: Token,
@@ -1510,116 +1189,7 @@ pub(crate) fn conv3x3_packed_dispatch_with_scratch(
         conv3x3_scratch_lay(inp, cin, packed, bias, out, cout, h, wd, cs, pin_buf),
         [
             v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
-            v3_t,
-            neon_t,
-            wasm128_t,
-            scalar_t
-        ]
-    );
-}
-
-#[cfg(test)]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
-#[allow(clippy::too_many_arguments)]
-fn wino_lay(
-    token: Token,
-    inp: &[f32],
-    cin: usize,
-    uq: &[f32],
-    raw: &[f32],
-    bias: &[f32],
-    out: &mut [f32],
-    cout: usize,
-    h: usize,
-    wd: usize,
-    cs: usize,
-    ox: usize,
-    oy: usize,
-) {
-    <Token as sealed::SpanfTier>::wino_mid(
-        token, inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy,
-    );
-}
-
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
-#[allow(clippy::too_many_arguments)]
-fn wino_scratch_lay(
-    token: Token,
-    inp: &[f32],
-    cin: usize,
-    uq: &[f32],
-    raw: &[f32],
-    bias: &[f32],
-    out: &mut [f32],
-    cout: usize,
-    h: usize,
-    wd: usize,
-    cs: usize,
-    ox: usize,
-    oy: usize,
-    wino_buf: &mut Vec<f32>,
-) {
-    <Token as sealed::SpanfTier>::wino_mid_with_scratch(
-        token, inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy, wino_buf,
-    );
-}
-
-/// Winograd middle-layer conv through the tier dispatch. `ox`/`oy`: image
-/// parity of the buffer's column 0 / row 0 (0 for a whole image); see
-/// `wino_mid` for why the tile grid is anchored to the image.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn conv3x3_wino_dispatch(
-    inp: &[f32],
-    cin: usize,
-    uq: &[f32],
-    raw: &[f32],
-    bias: &[f32],
-    out: &mut [f32],
-    cout: usize,
-    h: usize,
-    wd: usize,
-    cs: usize,
-    ox: usize,
-    oy: usize,
-) {
-    attuned!(
-        wino_lay(inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy),
-        [
-            v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
-            v3_t,
-            neon_t,
-            wasm128_t,
-            scalar_t
-        ]
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn conv3x3_wino_dispatch_with_scratch(
-    inp: &[f32],
-    cin: usize,
-    uq: &[f32],
-    raw: &[f32],
-    bias: &[f32],
-    out: &mut [f32],
-    cout: usize,
-    h: usize,
-    wd: usize,
-    cs: usize,
-    ox: usize,
-    oy: usize,
-    wino_buf: &mut Vec<f32>,
-) {
-    attuned!(
-        wino_scratch_lay(
-            inp, cin, uq, raw, bias, out, cout, h, wd, cs, ox, oy, wino_buf
-        ),
-        [
-            v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
+            v4_t(cfg(__tier_v4)),
             v3_t,
             neon_t,
             wasm128_t,
@@ -1642,7 +1212,7 @@ pub(crate) fn gate_all_dispatch(a: &[f32], skip: &[f32], out: &mut [f32]) {
         gate_lay(a, skip, out),
         [
             v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
+            v4_t(cfg(__tier_v4)),
             v3_t,
             neon_t,
             wasm128_t,
@@ -1667,7 +1237,7 @@ pub(crate) fn conv1x1_gen_dispatch(
         conv1x1_gen_lay(srcs, wts, bias, out, cout, cin_total, plane, cs),
         [
             v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
+            v4_t(cfg(__tier_v4)),
             v3_t,
             neon_t,
             wasm128_t,
@@ -1712,7 +1282,7 @@ pub fn conv3x3_dispatch(
 
 // k4 (`f32x4`) on neon/wasm128/scalar; k8 (`f32x8`) on v3; k16 (`f32x16`) on v4/v4x.
 #[cfg(feature = "upscale-core")]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(tier_v4)))]
+#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn spanf_forward_impl(
     token: Token,
@@ -1742,7 +1312,7 @@ pub(crate) fn forward_dispatch(
         spanf_forward_impl(input, h, wd, &w, model, sc, out),
         [
             v4x_t(cfg(avx512)),
-            v4_t(cfg(tier_v4)),
+            v4_t(cfg(__tier_v4)),
             v3_t,
             neon_t,
             wasm128_t,
@@ -1794,7 +1364,11 @@ pub fn spanf_x4_simd_force_v4x(
     Some(out)
 }
 
-#[cfg(all(feature = "upscale-core", target_arch = "x86_64", feature = "tier_v4"))]
+#[cfg(all(
+    feature = "upscale-core",
+    target_arch = "x86_64",
+    feature = "__tier_v4"
+))]
 pub fn spanf_x4_simd_force_v4(
     input: &[f32],
     h: usize,

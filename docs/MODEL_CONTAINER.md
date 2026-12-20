@@ -15,11 +15,11 @@ let rgb8 = outcome.pixels().to_rgb8();
 ```
 
 `ModelBundle` requires the `model-loader` feature (`zenhash` XXH3-128).
-`from_bytes` supports embedded/downloaded bytes. `model()` exposes the loaded
-`AdoptedModel`, including separate ×2/×4 super-resolution (which requires
-`upscale-core`); `into_restorer()` requires `jpeg-restoration-core` and ×1.
+`from_bytes` supports embedded/downloaded bytes. `into_restorer()` requires
+`jpeg-restoration-core` and a ×1 model; `into_upscaler()` requires
+`upscale-core` and a ×2/×4 model (`model()` is gated behind `__internals`).
 The stored budget becomes the request default. Explicit caller routing, intent,
-consistency and thread settings remain available.
+consistency, limits, and parallelism settings remain available.
 
 ## Creating a file
 
@@ -115,14 +115,15 @@ a u16 point count followed by ascending f32 x/y pairs. Curve order is pooled,
 graphic, photo for quality420, quality444, distance420 and distance444, then
 AQ-off corrections for 420 and 444.
 
-Decoded mode additionally contains the 16-byte XXH3-128 of the frozen
-feature-definition source (`crates/zensr/src/decoded_router_features.rs`), f64
-arrays mean[37], scale[37], gain[47], risk[47], followed by f64 gain bias, risk
-bias, risk penalty and decision threshold. Three categorical groups follow, each
-a u8 count then strings (encoder, quality scale, subsampling), totaling ten
-categories. The stored penalty and threshold participate in every native-window
-decision. There are no per-request string allocations to unpack model
-coefficients or categories.
+Decoded mode additionally contains the 16-byte XXH3-128 of the canonical
+newline-delimited qualified feature-name list (`"{name}@{hash}\n"` per feature,
+derived from `decoded_router_features::PIXELS`, independent of source file
+formatting or comments), f64 arrays mean[37], scale[37], gain[47], risk[47],
+followed by f64 gain bias, risk bias, risk penalty and decision threshold. Three
+categorical groups follow, each a u8 count then strings (encoder, quality scale,
+subsampling), totaling ten categories. The stored penalty and threshold
+participate in every native-window decision. There are no per-request string
+allocations to unpack model coefficients or categories.
 
 Pipeline ABI 1 fixes native analysis windows, feature ordering and qualified
 feature identities, rounding, coefficient statistics, gain interpolation,

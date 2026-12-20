@@ -4,16 +4,17 @@
 use super::{Window, windows};
 
 pub(super) fn select(
-    width: usize,
-    height: usize,
+    width: u32,
+    height: u32,
     coefficients: &[i16],
     blocks_wide: usize,
 ) -> Vec<Window> {
     let baseline = windows(width, height);
+    let (width_u, height_u) = (width as usize, height as usize);
     if width <= 512 && height <= 512 {
         return baseline.to_vec();
     }
-    let (bw, bh) = (width.div_ceil(8), height.div_ceil(8));
+    let (bw, bh) = (width_u.div_ceil(8), height_u.div_ceil(8));
     assert!(blocks_wide >= bw && coefficients.len() >= blocks_wide * bh * 64);
     let stride = bw + 1;
     let mut sums: [Vec<f64>; 4] = core::array::from_fn(|_| vec![0.; stride * (bh + 1)]);
@@ -40,24 +41,19 @@ pub(super) fn select(
             }
         }
     }
-    let (w, h) = (width.min(512), height.min(512));
+    let (w, h) = (width_u.min(512), height_u.min(512));
     let query = |map: &[f64], x: usize, y: usize, cw: usize, ch: usize| {
         map[(y + ch) * stride + x + cw] - map[y * stride + x + cw] - map[(y + ch) * stride + x]
             + map[y * stride + x]
     };
     let mut candidates = Vec::new();
-    for y in (0..=height - h).step_by(16) {
-        for x in (0..=width - w).step_by(16) {
+    for y in (0..=height_u - h).step_by(16) {
+        for x in (0..=width_u - w).step_by(16) {
             let (bx, by, cw, ch) = (x / 8, y / 8, w.div_ceil(8), h.div_ceil(8));
             let totals: [f64; 4] = core::array::from_fn(|k| query(&sums[k], bx, by, cw, ch));
             let variance = (totals[3] - totals[2] * totals[2] / (cw * ch) as f64).max(0.);
             candidates.push((
-                Window {
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                },
+                Window::new(x as u32, y as u32, w as u32, h as u32),
                 [totals[0], totals[1], totals[2], variance],
             ));
         }
@@ -88,32 +84,32 @@ mod tests {
     use super::*;
     #[test]
     fn native_structure_outside_fixed_positions_gets_sampled() {
-        let (w, h) = (2048, 1536);
-        let (bw, bh) = (w / 8, h / 8);
+        let (w, h) = (2048u32, 1536u32);
+        let (bw, bh) = ((w / 8) as usize, (h / 8) as usize);
         let mut coefficients = vec![0; bw * bh * 64];
-        let (x, y) = (600, 600);
-        coefficients[(y / 8 * bw + x / 8) * 64] = 200;
+        let (x, y) = (600u32, 600u32);
+        coefficients[((y / 8) as usize * bw + (x / 8) as usize) * 64] = 200;
         let covers = |window: &Window| {
-            window.x <= x
-                && x < window.x + window.width
-                && window.y <= y
-                && y < window.y + window.height
+            window.x() <= x
+                && x < window.x() + window.width()
+                && window.y() <= y
+                && y < window.y() + window.height()
         };
         assert!(!windows(w, h).iter().any(covers));
         let selected = select(w, h, &coefficients, bw);
         assert!(selected.iter().any(covers));
         assert!(selected.len() <= 5);
         for (i, window) in selected.iter().enumerate() {
-            assert_eq!((window.x % 16, window.y % 16), (0, 0));
-            assert!(window.x + window.width <= w && window.y + window.height <= h);
+            assert_eq!((window.x() % 16, window.y() % 16), (0, 0));
+            assert!(window.x() + window.width() <= w && window.y() + window.height() <= h);
             assert!(!selected[..i].contains(window));
         }
     }
     #[test]
     fn full_image_and_flat_inputs_do_not_invent_extra_evidence() {
-        for (w, h) in [(8usize, 8usize), (127, 63), (512, 341), (1024, 768)] {
-            let bw = w.div_ceil(16) * 2;
-            let bh = h.div_ceil(16) * 2;
+        for (w, h) in [(8u32, 8u32), (127, 63), (512, 341), (1024, 768)] {
+            let bw = (w as usize).div_ceil(16) * 2;
+            let bh = (h as usize).div_ceil(16) * 2;
             let selected = select(w, h, &vec![0; bw * bh * 64], bw);
             assert_eq!(selected, vec![windows(w, h)[0]]);
         }

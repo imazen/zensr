@@ -40,7 +40,7 @@ pub struct ChooserReport {
     pub p_graphics: f32,
 }
 
-// baked 2026-07-26 from chooser_features.tsv (extracted on lianli),
+// baked 2026-07-26 from chooser_features.tsv,
 // sklearn L1-select + L2-refit; (name, train-median, train-IQR, weight).
 const CHOOSER_FEATURES: &[(&str, f32, f32, f32)] = &[
     ("variance", 2558.88, 3411.01, 0.68966),

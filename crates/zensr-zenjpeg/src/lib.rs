@@ -16,7 +16,7 @@ mod calibration;
 pub mod chooser;
 #[cfg(feature = "chooser")]
 mod decoded_router;
-#[cfg(feature = "chooser")]
+#[cfg(any(feature = "chooser", test))]
 mod decoded_router_features;
 #[cfg(all(feature = "chooser", test))]
 mod decoded_router_model;
@@ -424,7 +424,7 @@ pub(crate) fn restore_jpeg_prepared(
     skip_model: bool,
     prepared: &mut prepared::Prepared,
 ) -> Result<Restored, RestoreError> {
-    if model.scale != 1 {
+    if model.scale() != 1 {
         return Err(RestoreError::UnsupportedModel(
             "restore_jpeg is the x1 pipeline",
         ));

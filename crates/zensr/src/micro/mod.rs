@@ -1,12 +1,8 @@
 //! Safe-Rust (`#![forbid(unsafe_code)]`) SIMD CNN kernels, halo tiling,
 //! quantization-consistency projection, guards, and thread-scaling planner.
 //!
-//! Previously housed in the internal `zensr-micro` workspace crate, now
-//! subsumed into `zensr` behind fine-grained additive features:
-//! - `jpeg-restoration-core`: ×1 `Compact` CNN (`conv3x3` + Winograd + `prelu`),
-//!   DCT projection (`consist`), `guards`, `scaling`.
-//! - `upscale-core`: ×2/×4 `Compact` + `Span48` + legacy `SPANF` ×4 upscaling,
-//!   SR SIMD kernels (`silu`, `sigmoid`, `gate`, `conv1x1`), `tiled`, and `px`.
+//! Exposed publicly only behind the unstable `__internals` feature for workspace
+//! tools and benchmarks; stable callers should use the root `zensr` APIs.
 
 #[cfg(any(
     feature = "jpeg-restoration-core",
@@ -28,12 +24,6 @@ pub mod guards;
     feature = "model-loader"
 ))]
 pub mod scaling;
-#[cfg(any(
-    feature = "jpeg-restoration-core",
-    feature = "upscale-core",
-    feature = "model-loader"
-))]
-mod wino;
 
 #[cfg(all(
     any(
@@ -41,7 +31,7 @@ mod wino;
         feature = "upscale-core",
         feature = "model-loader"
     ),
-    feature = "internals"
+    feature = "__internals"
 ))]
 pub mod simd;
 #[cfg(all(
@@ -50,7 +40,7 @@ pub mod simd;
         feature = "upscale-core",
         feature = "model-loader"
     ),
-    not(feature = "internals")
+    not(feature = "__internals")
 ))]
 #[allow(dead_code)]
 pub(crate) mod simd;
@@ -62,29 +52,32 @@ pub mod spanf;
 #[cfg(feature = "upscale-core")]
 pub mod tiled;
 
-#[cfg(any(
-    feature = "jpeg-restoration-core",
-    feature = "upscale-core",
-    feature = "model-loader"
+#[cfg(all(
+    feature = "__internals",
+    any(
+        feature = "jpeg-restoration-core",
+        feature = "upscale-core",
+        feature = "model-loader"
+    )
 ))]
 pub use scaling::{effective_threads, thread_saturation};
 
-#[cfg(feature = "upscale-core")]
+#[cfg(all(feature = "__internals", feature = "upscale-core"))]
 pub use px::{PxError, spanf_x4_px, spanf_x4_px_with_pulse};
-#[cfg(feature = "upscale-core")]
+#[cfg(all(feature = "__internals", feature = "upscale-core"))]
 pub use simd::spanf_x4_simd;
-#[cfg(feature = "upscale-core")]
+#[cfg(all(feature = "__internals", feature = "upscale-core"))]
 pub use spanf::{
     CAT_CH, FC, NEAR_CH, S2, Scratch, SpanfModel, SpanfWeights, TENSOR_LAYOUT, TOTAL_FLOATS,
     decode_f16_weights, decode_int8pc_weights, spanf_x4,
 };
-#[cfg(feature = "upscale-core")]
+#[cfg(all(feature = "__internals", feature = "upscale-core"))]
 pub use tiled::{HALO, spanf_x4_tiled, spanf_x4_tiled_with_pulse};
 
 /// Embedded fast/realtime ×1 JPEG artifact-removal weights (f16, 86,406 bytes).
 #[cfg(feature = "fast-jpeg-restoration")]
 pub(crate) const FAST_JPEG_WEIGHTS_F16: &[u8] =
-    include_bytes!("../../../../models/adopted/dejpeg_rt24i_canon4/weights_f16.raw");
+    include_bytes!("../../weights/dejpeg_rt24i_canon4_f16.raw");
 
 /// IEEE 754 binary16 → f32 (safe, handles subnormals/inf/nan).
 #[inline]
@@ -154,8 +147,9 @@ pub(crate) fn pack_conv1x1(wts: &[f32], cin_total: usize, cout: usize) -> Vec<f3
     out
 }
 
-/// Stage-level non-finite reporting, active only with the `nan-debug` feature.
-#[cfg(all(feature = "upscale-core", feature = "nan-debug"))]
+/// Stage-level non-finite reporting, active only under `--cfg zensr_nan_debug`.
+#[cfg(all(feature = "upscale-core", zensr_nan_debug))]
+#[allow(unexpected_cfgs)]
 pub(crate) fn nan_debug(stage: &str, data: &[f32]) {
     let bad = data.iter().filter(|v| !v.is_finite()).count();
     let first = data.iter().position(|v| !v.is_finite());
@@ -168,7 +162,8 @@ pub(crate) fn nan_debug(stage: &str, data: &[f32]) {
         data.len()
     );
 }
-#[cfg(all(feature = "upscale-core", not(feature = "nan-debug")))]
+#[cfg(all(feature = "upscale-core", not(zensr_nan_debug)))]
+#[allow(unexpected_cfgs)]
 #[inline(always)]
 pub(crate) fn nan_debug(_stage: &str, _data: &[f32]) {}
 

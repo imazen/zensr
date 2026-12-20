@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "zensr"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "archmage",
  "bytemuck",

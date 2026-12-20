@@ -268,7 +268,12 @@ def policy_bytes(mode, metadata, weights):
             raise ValueError(f"invalid curve {name}")
         data += struct.pack("<H", len(values) // 2) + floats(values)
     if mode == 1:
-        data += xxh3_128((SRC / "decoded_router_features.rs").read_bytes())
+        feat_src = (SRC / "decoded_router_features.rs").read_text()
+        pairs = re.findall(r'\(\s*"([^"\n]+)"\s*,\s*"([^"\n]+)"\s*,?\s*\)', constant(feat_src, "PIXELS"))
+        if len(pairs) != 24:
+            raise ValueError("invalid router feature schema")
+        schema_bytes = "".join(f"{qual}\n" for _, qual in pairs).encode("utf-8")
+        data += xxh3_128(schema_bytes)
         heads = (SRC / "decoded_router_candidate.rs").read_text()
         for name, count in (("MEAN", 37), ("SCALE", 37), ("GAIN", 47), ("RISK", 47)):
             values = numbers(heads, name)

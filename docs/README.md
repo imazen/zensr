@@ -2,6 +2,9 @@
 
 ## Using JPEG repair
 
+- [Roadmap](../ROADMAP.md): current milestones, model candidates, and closed experiments.
+- [Repair APIs](API.md): `Restorer`, `Source`, `Upscaler`, `ModelBundle`, `Limits`, and result semantics.
+
 - [Routing contract](DEFAULT_ROUTING.md): defaults, overrides, supported inputs
   and native-resolution analysis.
 - [Integration and dependencies](PRODUCTION_DEPENDENCIES.md): crate graph,

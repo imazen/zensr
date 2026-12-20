@@ -64,9 +64,9 @@ fn compact_canon4_workspace_is_bit_exact_and_zero_alloc() {
     if test_process::run_in_child("compact_canon4_workspace_is_bit_exact_and_zero_alloc") {
         return;
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../models/adopted/dejpeg_rt24i_canon4");
-    let weights = zensr::decode_all_f16(&std::fs::read(root.join("weights_f16.raw")).unwrap());
+    let weights_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("weights/dejpeg_rt24i_canon4_f16.raw");
+    let weights = zensr::micro::decode_all_f16(&std::fs::read(weights_path).unwrap());
     let model = AdoptedModel::load_compact(&weights, 24, 8, 1).unwrap();
 
     // Cold pre-sized workspace: 0 allocations even on the very first tile call.

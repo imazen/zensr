@@ -48,8 +48,7 @@
 # e-commerce shots, all JPEG) and art-cc0 — both worth adding later via the
 # downscale-to-pristine treatment, which is a separate job.
 #
-# Kodak is excluded on purpose: banned as overfit by every codec
-# (claudehints/topics/benchmarking.md).
+# Kodak is excluded on purpose: overfit across decades of codec benchmarks.
 set -euo pipefail
 
 # NOT under /mnt/v/imazen* — every path matching that glob is an invalid or

@@ -17,7 +17,7 @@ fn main() {
     let model_dir = args.next().unwrap_or_else(|| "dejpeg_1x".into());
     let label = args.next().unwrap_or_else(|| "S6_dejpeg".into());
     let m = load_adopted(&model_dir).expect("x1 model (train first)");
-    assert_eq!(m.scale, 1, "x1_eval requires a scale-1 model");
+    assert_eq!(m.scale(), 1, "x1_eval requires a scale-1 model");
 
     let mut tsv = String::new();
     for (sub, dir) in SUBCORPORA {

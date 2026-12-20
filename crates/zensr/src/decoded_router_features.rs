@@ -34,3 +34,16 @@ pub(super) const PIXELS: [(&str, &str); 24] = [
     ("quant_survival_y", "quant_survival_y@ec0af9b0"),
     ("xyb444_color_loss", "xyb444_color_loss@83cf01b0"),
 ];
+
+/// Canonical XXH3-128 digest of the ordered qualified pixel feature names
+/// (`"<name>@<hex8>\n"` per entry). Independent of Rust source formatting or
+/// comments so `.zensr` v2 containers stay valid across reformats.
+#[cfg(feature = "model-loader")]
+pub(crate) fn canonical_schema_digest() -> [u8; 16] {
+    let mut h = zenhash::Xxh3::new();
+    for &(_, qualified) in &PIXELS {
+        h.update(qualified.as_bytes());
+        h.update(b"\n");
+    }
+    h.digest128().to_le_bytes()
+}

@@ -9,7 +9,7 @@ bench:
     ./target/release/zensr-bench models/SPANF_x4_128x128.onnx 128 128 10
 
 verify:
-    cargo build --profile release-fast -p zensr --features upscale-core,internals,avx512 --bin zensr-verify
+    cargo build --profile release-fast -p zensr-bench --bin zensr-verify
     ./target/release-fast/zensr-verify models
 
 size:
@@ -506,7 +506,7 @@ browser-deps:
     cd tools/browser-demo && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund
 
 browser-build:
-    ~/work/claudehints/scripts/run-heavy --mem 8G --jobs 4 -- bash tools/browser-demo/build.sh
+    bash tools/browser-demo/build.sh
 
 browser-prepare sr dscf:
     {{env_var_or_default("ZENSR_PYTHON", "python3")}} tools/browser-demo/prepare.py --sr {{sr}} --dscf {{dscf}}
@@ -621,7 +621,7 @@ quality-int8-archive-remote *args:
 
 # Build the shared codec/runtime with relaxed SIMD into a new artifact directory.
 browser-relaxed-build output:
-    ~/work/claudehints/scripts/run-heavy --mem 6G --jobs 4 -- bash tools/browser-demo/build-relaxed.sh {{output}}
+    bash tools/browser-demo/build-relaxed.sh {{output}}
 
 browser-repair-compare *args:
     node tools/browser-demo/repair-compare.mjs {{args}}
@@ -642,7 +642,11 @@ browser-archive *args:
     python3 tools/browser-demo/archive.py {{args}}
 
 browser-unfused-build output:
-    ~/work/claudehints/scripts/run-heavy --mem 6G --jobs 4 -- bash tools/browser-demo/build-relaxed.sh {{output}} unfused
+    bash tools/browser-demo/build-relaxed.sh {{output}} unfused
+
+# Regenerate docs/public-api/ snapshots via apidoc.
+api-doc:
+    ZEN_API_DOC_UPDATE=1 cargo test --manifest-path apidoc/Cargo.toml
 
 browser-repair-only-test *args:
     node tools/browser-demo/repair-only-test.mjs {{args}}

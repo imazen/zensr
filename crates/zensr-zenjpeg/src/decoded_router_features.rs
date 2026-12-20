@@ -34,3 +34,15 @@ pub(super) const PIXELS: [(&str, &str); 24] = [
     ("quant_survival_y", "quant_survival_y@ec0af9b0"),
     ("xyb444_color_loss", "xyb444_color_loss@83cf01b0"),
 ];
+
+/// Canonical XXH3-128 digest of the ordered qualified pixel feature names
+/// (`"{qual}\n"` per entry), independent of Rust source formatting or comments.
+#[cfg_attr(not(feature = "chooser"), allow(dead_code))]
+pub(crate) fn canonical_schema_digest() -> [u8; 16] {
+    let mut h = zenhash::Xxh3::new();
+    for &(_, qual) in &PIXELS {
+        h.update(qual.as_bytes());
+        h.update(b"\n");
+    }
+    h.digest128().to_le_bytes()
+}

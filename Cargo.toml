@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/zensr", "crates/zensr-bench", "crates/zensr-micro-abi", "crates/zensr-zenjpeg", "crates/zensr-gpu-spike"]
+members = ["crates/zensr", "crates/zensr-bench", "crates/zensr-micro-abi", "crates/zensr-zenjpeg"]
+exclude = ["apidoc"]
 
 [profile.release]
 lto = "thin"

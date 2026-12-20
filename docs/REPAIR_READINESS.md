@@ -1,8 +1,11 @@
-# Integration status — 2026-11-12
+# Integration status — 2026-12-20
 
-The engine, browser workbench and corrected coefficient projection are on
-zensr main. This is an unreleased source integration, not a claim of production
-or publication readiness. The native zenjpeg adapter is still a draft.
+`zensr 0.1.0` (subsuming `zensr-micro`) is prepared for initial crates.io
+publication with zero unpublished normal dependencies, `#![forbid(unsafe_code)]`,
+additive default-off features, explicit `Limits`/`ResourceEstimate`, checked
+`source` constructors, and unified `Upscaler` support. The coordinated
+`zenjpeg` optional restoration integration is in review (`imazen/zenjpeg` PR #346).
+See [ROADMAP.md](../ROADMAP.md) for post-0.1 milestones.
 
 ## Delivery and PR disposition
 
@@ -41,7 +44,7 @@ The model-container merge retained both CI contracts. Its local default and
 no-chooser suites pass (61/44 cases, five existing explicit publication tests
 unselected in the default suite), with six packer tests, both strict Clippy
 configurations, doctests and scoped formatting. The wrapper recorded rc=0,
-52 seconds, peak RSS 0.67 GiB, minimum available 21,241 MiB on i265.
+52 seconds, peak RSS 0.67 GiB, minimum available 21,241 MiB on Linux x86-64.
 
 The corrected projection replays 16,104 JPEG cases from 244 origins; all 4,928
 fully visible cases remain RGB8-identical. Both old and new image/scalar
@@ -89,7 +92,7 @@ The historical worst reserved loss is 18.5344 SSIM2.
 The new projection study is forced repair, not the router's operating point:
 33 old-to-new losses exceed 0.5 SSIM2; worst loss 2.41581. Whole-frame execution
 supports arbitrary dimensions; resolution-generalized quality and deployment
-latency remain unestablished. `Consistency::Certified` records projection
+latency remain unestablished. `Consistency::Projected` records projection
 application, not exact re-encoding, final RGB8 bounds or perceptual safety.
 The owner cancelled pixel-artifact auditing; this cleanup does not restart it.
 

@@ -17,7 +17,7 @@ zenpredict-bake = { git = "https://github.com/imazen/zenanalyze", rev = "0bc01d3
 # zenpixels 3286169c+, bump [patch.crates-io] here and migrate imij::encode -> ImiEncoderConfig.
 imij = { git = "https://github.com/imazen/zqi", rev = "0f74449bdef14a30a25d82d39cfb59b2e98b71e0", default-features = false, features = ["std", "encode", "extended"] }
 imij-set = { git = "https://github.com/imazen/zqi", rev = "0f74449bdef14a30a25d82d39cfb59b2e98b71e0" }
-zensr = { path = "../../crates/zensr", features = ["jpeg-restoration-core", "upscale-core", "avx512"] }
+zensr = { path = "../../crates/zensr", features = ["jpeg-restoration-core", "upscale-core", "__internals", "avx512"] }
 zensr-zenjpeg = { path = "../../crates/zensr-zenjpeg" }
 zenanalyze = { version = "0.2.0", features = ["api"] }
 zenanalyze-api = "0.1.1"

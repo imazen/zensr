@@ -25,6 +25,7 @@ env:
 
 jobs:
   browser-unit:
+    if: github.repository_owner == 'imazen'
     name: Browser tile and memory contracts
     runs-on: ubuntu-latest
     steps:
@@ -43,7 +44,8 @@ jobs:
             "jpeg-restoration-core" \
             "fast-jpeg-restoration" \
             "fast-jpeg-restoration,model-loader" \
-            "upscale-core"
+            "upscale-core" \
+            "upscale-core,model-loader"
           do
             cargo check --locked --target wasm32-unknown-unknown -p zensr --no-default-features --features "$feat"
           done
@@ -60,6 +62,7 @@ jobs:
   # not distributed, so building it here would test the runner's tooling rather
   # than this code.
   test:
+    if: github.repository_owner == 'imazen'
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -99,8 +102,8 @@ jobs:
       - name: Test (zensr smart-jpeg-restoration + model-loader)
         run: cargo test --locked -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration,model-loader
 
-      - name: Test (zensr upscale-core + internals)
-        run: cargo test --locked -p zensr --no-default-features --features upscale-core,internals
+      - name: Test (zensr upscale-core + model-loader)
+        run: cargo test --locked -p zensr --no-default-features --features upscale-core,model-loader
 
       - name: Test (zensr all-features)
         run: cargo test --locked -p zensr --all-features
@@ -113,6 +116,7 @@ jobs:
   # 32-bit is a primary target: it catches pointer-width assumptions in the
   # kernels and keeps the wasm story honest.
   i686:
+    if: github.repository_owner == 'imazen'
     name: Test (i686-unknown-linux-gnu)
     runs-on: ubuntu-latest
     steps:
@@ -130,7 +134,8 @@ jobs:
           cross test --target i686-unknown-linux-gnu -p zensr-zenjpeg
 
   lint:
-    name: fmt + clippy
+    if: github.repository_owner == 'imazen'
+    name: fmt + clippy + docs + package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -155,8 +160,16 @@ jobs:
           mkdir -p "$HOME/tmp/model-container-ci"
           export TMPDIR="$HOME/tmp/model-container-ci"
           python3 -m unittest discover -s tools -p test_model_container.py
+      - name: Documentation link check
+        run: python3 tools/check_docs.py
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Rustdoc (warnings denied)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps -p zensr --no-default-features --features fast-jpeg-restoration,smart-jpeg-restoration,model-loader,upscale-core,avx512,strict-fma
+      - name: Package check
+        run: cargo package --locked -p zensr
       - name: Clippy (zensr feature matrix)
         run: |
           for feat in \
@@ -169,7 +182,7 @@ jobs:
             "fast-jpeg-restoration,smart-jpeg-restoration" \
             "fast-jpeg-restoration,smart-jpeg-restoration,model-loader" \
             "upscale-core,model-loader" \
-            "upscale-core,internals"
+            "upscale-core,__internals"
           do
             cargo clippy --locked -p zensr --no-default-features --features "$feat" --all-targets -- -D warnings
           done
@@ -179,7 +192,24 @@ jobs:
           cargo clippy --locked -p zensr-zenjpeg -p zensr-micro-abi --all-targets -- -D warnings
           cargo clippy --locked -p zensr-zenjpeg --no-default-features --all-targets -- -D warnings
 
+  msrv:
+    if: github.repository_owner == 'imazen'
+    name: MSRV (1.89 core / 1.93 all)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - name: Check zensr core features on MSRV 1.89
+        run: |
+          cargo check --locked -p zensr --no-default-features
+          cargo check --locked -p zensr --no-default-features --features fast-jpeg-restoration,model-loader,upscale-core
+      - uses: dtolnay/rust-toolchain@1.93
+      - name: Check zensr all-features (smart-jpeg-restoration) on 1.93
+        run: cargo check --locked -p zensr --all-features
+
   qat:
+    if: github.repository_owner == 'imazen'
     name: Canon4 QAT and packed-weight checks
     runs-on: ubuntu-latest
     steps:
@@ -199,6 +229,7 @@ jobs:
           .venv-qat-ci/bin/python -m unittest discover -s tools -p test_quality_int8_report.py
 
   sr-blend:
+    if: github.repository_owner == 'imazen'
     name: Resident SR blend evaluator
     runs-on: ubuntu-latest
     steps:
@@ -225,6 +256,7 @@ jobs:
           cargo clippy --locked --manifest-path tools/sr-blend/Cargo.toml --all-targets -- -D warnings
 
   qat-runtime:
+    if: github.repository_owner == 'imazen'
     name: QAT portable decoder and artifact storage
     runs-on: ubuntu-latest
     steps:
@@ -242,6 +274,7 @@ jobs:
         run: cargo clippy --locked --manifest-path tools/qat/runtime/Cargo.toml --all-targets -- -D warnings
 
   quality-int8-runtime:
+    if: github.repository_owner == 'imazen'
     name: Quality model integer comparison tools
     runs-on: ubuntu-latest
     steps:

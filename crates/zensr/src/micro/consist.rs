@@ -92,7 +92,7 @@ impl Default for ProjectionConfig {
 pub struct ProjectionReport {
     /// Fraction of coefficients clamped.
     pub clamped_frac: f32,
-    /// Mean absolute pixel-domain change, in [0,1] units.
+    /// Mean absolute pixel-domain change, in `[0, 1]` units.
     pub mean_abs_change: f32,
 }
 
@@ -114,9 +114,9 @@ fn basis() -> [[f32; B]; B] {
 
 /// Project one full-resolution component plane in place.
 ///
-/// `plane`: [0,1] samples, `w*h`, tight rows. Interpretation: this component's
+/// `plane`: `[0, 1]` samples, `w*h`, tight rows. Interpretation: this component's
 /// YCbCr value where JPEG stores `value*255 - 128` (Y straight; Cb/Cr with the
-/// +0.5 offset already folded into [0,1]). Partial edge blocks take their hidden
+/// +0.5 offset already folded into `[0, 1]`). Partial edge blocks take their hidden
 /// samples from the dequantized block, without clipping those hidden values.
 /// Candidate samples replace only the visible part before projection. Retaining
 /// only that visible part and pixel clipping can invalidate projected bounds.
@@ -265,7 +265,7 @@ pub fn project_plane(
     }
 }
 
-/// JFIF full-range RGB<->YCbCr (BT.601 constants from the spec). All in [0,1];
+/// JFIF full-range RGB<->YCbCr (BT.601 constants from the spec). All in `[0, 1]`;
 /// Cb/Cr carry the +0.5 offset.
 pub fn rgb_to_ycbcr_planes(
     rgb: &[f32],
