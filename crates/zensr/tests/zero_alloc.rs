@@ -806,7 +806,7 @@ fn fast_jpeg_embedded_matches_loaded_weights_and_default_routing_is_additive() {
     {
         let mut src_c =
             MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
-        let smart_out = embedded
+        let mut smart_out = embedded
             .restore(&mut src_c)
             .smart_routing()
             .threads(1)
@@ -814,5 +814,156 @@ fn fast_jpeg_embedded_matches_loaded_weights_and_default_routing_is_additive() {
             .unwrap();
         assert_eq!(smart_out.pixels().width(), 37);
         assert_eq!(smart_out.pixels().height(), 29);
+
+        // Outbound reuse: smart routing retains the full OwnedOffer for downstream consumers.
+        let offers = smart_out.take_analysis_offers();
+        assert_eq!(offers.len(), 1);
+        assert_eq!(
+            offers[0].window,
+            zensr::AnalysisWindow {
+                x: 0,
+                y: 0,
+                width: 37,
+                height: 29
+            }
+        );
+        assert!(offers[0].offer.satisfies(&zensr::smart_routing_request()));
+        assert!(offers[0].as_ref().offer.satisfies_smart_routing());
+        let _chooser_report = zensr::chooser::classify_from_owned_offer(&offers[0].offer);
+
+        // Inbound reuse: feeding the offer back yields bit-identical pixels/decision
+        // and does not re-scan (analysis_offers stays empty).
+        let mut src_d =
+            MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
+        let reused_out = embedded
+            .restore(&mut src_d)
+            .smart_routing()
+            .analysis_offer(&offers[0].offer)
+            .threads(1)
+            .run()
+            .unwrap();
+        assert!(reused_out.analysis_offers().is_empty());
+        assert_eq!(
+            std::mem::discriminant(&reused_out),
+            std::mem::discriminant(&smart_out)
+        );
+        assert_bits_eq(
+            reused_out.pixels().planes(),
+            smart_out.pixels().planes(),
+            "smart routing inbound OwnedOffer reuse parity",
+        );
+
+        // Borrowed `zenanalyze_api::Offer` also reuses identically.
+        let borrowed_cells: Vec<_> = offers[0]
+            .offer
+            .features()
+            .iter()
+            .map(zenanalyze_api::OwnedFeatureResult::as_ref)
+            .collect();
+        let borrowed_offer =
+            zenanalyze_api::Offer::new(&borrowed_cells, offers[0].offer.provenance());
+        let window_refs = [zensr::WindowOfferRef::new(offers[0].window, borrowed_offer)];
+        let mut src_e =
+            MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
+        let borrowed_out = embedded
+            .restore(&mut src_e)
+            .smart_routing()
+            .analysis_offers(&window_refs)
+            .threads(1)
+            .run()
+            .unwrap();
+        assert!(borrowed_out.analysis_offers().is_empty());
+        assert_bits_eq(
+            borrowed_out.pixels().planes(),
+            smart_out.pixels().planes(),
+            "smart routing inbound borrowed Offer reuse parity",
+        );
+
+        // Version-drifted offer must NOT be reused: falls back to fresh scan and returns new offer.
+        let drifted_cells = [zenanalyze_api::FeatureResult::new(
+            zenanalyze_api::NamedFeature::parse("variance@ffffffff").unwrap(),
+            0.0f32,
+        )];
+        let drifted =
+            zenanalyze_api::Offer::new(&drifted_cells, zenanalyze_api::Provenance::new("test"));
+        assert!(!zensr::AnalysisOfferRef::from(drifted).satisfies_smart_routing());
+        let mut src_f =
+            MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
+        let fallback_out = embedded
+            .restore(&mut src_f)
+            .smart_routing()
+            .analysis_offer(drifted)
+            .threads(1)
+            .run()
+            .unwrap();
+        assert_eq!(fallback_out.analysis_offers().len(), 1);
+        assert_bits_eq(
+            fallback_out.pixels().planes(),
+            smart_out.pixels().planes(),
+            "version-drifted offer fallback parity",
+        );
+
+        // Multi-window helper exposes exact aligned windows (>512px) and rejects sub-8px.
+        assert!(zensr::smart_routing_windows(7, 32).is_empty());
+        let wide_windows = zensr::smart_routing_windows(544, 32);
+        assert_eq!(wide_windows.len(), 3);
+        assert_eq!(wide_windows[0].width, 512);
+        assert_eq!(wide_windows[0].height, 32);
     }
+}
+
+#[cfg(all(feature = "fast-jpeg-restoration", feature = "smart-jpeg-restoration"))]
+#[test]
+fn smart_routing_with_reused_offer_is_zero_alloc_and_clears_stale_offers() {
+    if test_process::run_in_child(
+        "smart_routing_with_reused_offer_is_zero_alloc_and_clears_stale_offers",
+    ) {
+        return;
+    }
+    let embedded = Restorer::fast_jpeg();
+    let mut ws = RepairWorkspace::new();
+    let mut src = MockJpegSource::new((37, 29), 0, "Mozjpeg", "MozjpegQuality", 32.0, "S420", true);
+
+    // Warm up workspace with a fresh smart-routing pass and capture the OwnedOffer.
+    let owned_offer = {
+        let out = embedded
+            .restore(&mut src)
+            .smart_routing()
+            .threads(1)
+            .run_into_workspace(&mut ws)
+            .unwrap();
+        assert_eq!(out.analysis_offers().len(), 1);
+        out.analysis_offers()[0].offer.clone()
+    };
+
+    // Second smart-routing pass reusing `owned_offer` must perform ZERO heap allocations!
+    assert_zero_alloc("warm smart_routing with inbound OwnedOffer", || {
+        let out = embedded
+            .restore(&mut src)
+            .smart_routing()
+            .analysis_offer(&owned_offer)
+            .threads(1)
+            .run_into_workspace(&mut ws)
+            .unwrap();
+        assert!(out.analysis_offers().is_empty());
+    });
+
+    // Subsequent non-smart pass on the same workspace clears any stale offers cleanly.
+    {
+        let _ = embedded
+            .restore(&mut src)
+            .smart_routing()
+            .threads(1)
+            .run_into_workspace(&mut ws)
+            .unwrap();
+    }
+    assert_zero_alloc("warm Auto pass clears stale smart offers", || {
+        let out = embedded
+            .restore(&mut src)
+            .routing(Routing::Auto { min_gain: 0.25 })
+            .threads(1)
+            .run_into_workspace(&mut ws)
+            .unwrap();
+        assert!(out.analysis_offers().is_empty());
+    });
 }

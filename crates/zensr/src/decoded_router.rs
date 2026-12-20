@@ -195,36 +195,59 @@ fn definitions_match() -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Window {
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
+pub(crate) use crate::api::AnalysisWindow as Window;
+
+pub(crate) const SMART_ROUTING_FEATURES: [zenanalyze_api::NamedFeature<'static>; 24] = {
+    let mut out = [zenanalyze_api::NamedFeature::from_qualified(""); 24];
+    let mut i = 0;
+    while i < 24 {
+        out[i] = match zenanalyze_api::NamedFeature::parse(definitions::PIXELS[i].1) {
+            Some(nf) => nf,
+            None => panic!("invalid qualified feature name in decoded_router_features"),
+        };
+        i += 1;
+    }
+    out
+};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum InboundOffers<'a> {
+    #[default]
+    None,
+    Single(crate::api::AnalysisOfferRef<'a>),
+    Windows(&'a [crate::api::WindowOfferRef<'a>]),
 }
 
-#[derive(Clone, Copy, Debug)]
-struct WindowList {
-    buf: [Window; 5],
-    len: usize,
-}
-
-impl core::ops::Deref for WindowList {
-    type Target = [Window];
-    fn deref(&self) -> &[Window] {
-        &self.buf[..self.len]
+impl<'a> InboundOffers<'a> {
+    fn find(
+        &self,
+        window: Window,
+        total_windows: usize,
+    ) -> Option<crate::api::AnalysisOfferRef<'a>> {
+        match *self {
+            Self::None => None,
+            Self::Single(offer) => (total_windows == 1
+                && window.x == 0
+                && window.y == 0
+                && offer.satisfies_smart_routing())
+            .then_some(offer),
+            Self::Windows(offers) => offers
+                .iter()
+                .find(|entry| entry.window == window && entry.offer.satisfies_smart_routing())
+                .map(|entry| entry.offer),
+        }
     }
 }
 
-fn windows(width: usize, height: usize) -> WindowList {
+pub(crate) fn windows(width: usize, height: usize) -> crate::api::AnalysisWindows {
+    if width.min(height) < 8 {
+        return crate::api::AnalysisWindows::empty();
+    }
     let (w, h) = (width.min(512), height.min(512));
     // Align with both 420 MCUs and luma DCT blocks; never resample pixels.
     let (last_x, last_y) = (((width - w) / 16) * 16, ((height - h) / 16) * 16);
     let (mid_x, mid_y) = (((width - w) / 32) * 16, ((height - h) / 32) * 16);
-    let mut out = WindowList {
-        buf: [Window::default(); 5],
-        len: 0,
-    };
+    let mut out = crate::api::AnalysisWindows::empty();
     for (x, y) in [
         (mid_x, mid_y),
         (0, 0),
@@ -232,16 +255,12 @@ fn windows(width: usize, height: usize) -> WindowList {
         (0, last_y),
         (last_x, last_y),
     ] {
-        let window = Window {
+        out.push_unique(Window {
             x,
             y,
             width: w,
             height: h,
-        };
-        if !out[..out.len].contains(&window) {
-            out.buf[out.len] = window;
-            out.len += 1;
-        }
+        });
     }
     out
 }
@@ -252,6 +271,7 @@ pub(crate) struct DecodedRouterScratch {
     selected_coeffs: Vec<i16>,
     coeff_scratch: crate::router_coefficients::CoeffRouterScratch,
     family: String,
+    pub(crate) produced_offers: Vec<crate::api::WindowOffer>,
 }
 
 #[cfg(test)]
@@ -377,11 +397,13 @@ fn coefficient_window_with_scratch(
 }
 
 #[cfg(feature = "model-loader")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn for_source_prepared_with_policy_and_scratch(
     legacy_gain: f32,
     recorded: bool,
     prepared: &mut dyn crate::source::Source,
     policy: Option<&crate::model_file::RuntimePolicy>,
+    inbound: InboundOffers<'_>,
     scratch: &mut DecodedRouterScratch,
     pulse: &dyn Pulse,
 ) -> Result<Option<Prediction>, At<RestoreError>> {
@@ -401,6 +423,7 @@ pub(crate) fn for_source_prepared_with_policy_and_scratch(
                 )
             },
             |n, c| predict_router(n, c, router),
+            inbound,
             scratch,
             pulse,
         ),
@@ -416,6 +439,7 @@ pub(crate) fn for_source_prepared_with_policy_and_scratch(
                 )
             },
             predict_candidate,
+            inbound,
             scratch,
             pulse,
         ),
@@ -427,6 +451,7 @@ pub(crate) fn for_source_prepared_with_scratch(
     legacy_gain: f32,
     recorded: bool,
     prepared: &mut dyn crate::source::Source,
+    inbound: InboundOffers<'_>,
     scratch: &mut DecodedRouterScratch,
     pulse: &dyn Pulse,
 ) -> Result<Option<Prediction>, At<RestoreError>> {
@@ -437,6 +462,7 @@ pub(crate) fn for_source_prepared_with_scratch(
         crate::calibration::GRAPHIC_ZERO_AC_THRESHOLD,
         crate::api::estimate_gain_for,
         predict_candidate,
+        inbound,
         scratch,
         pulse,
     )
@@ -450,11 +476,13 @@ fn for_source_prepared_windows_with_scratch(
     graphic_threshold: f32,
     gain_fn: impl Fn(&crate::source::JpegInfo, Option<crate::api::Content>) -> f32,
     classify: impl Fn(&[f64; 37], &[&str; 3]) -> Option<Prediction>,
+    inbound: InboundOffers<'_>,
     scratch: &mut DecodedRouterScratch,
     pulse: &dyn Pulse,
 ) -> Result<Option<Prediction>, At<RestoreError>> {
     pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
-    {
+    scratch.produced_offers.clear();
+    let (w, h) = {
         let probe = prepared.info();
         if probe.dimensions.width.min(probe.dimensions.height) < 8
             || probe.num_components != 3
@@ -462,57 +490,41 @@ fn for_source_prepared_windows_with_scratch(
         {
             return Ok(None);
         }
-    }
-    if !definitions_match() {
+        (probe.dimensions.width, probe.dimensions.height)
+    };
+    let (width, height) = (w as usize, h as usize);
+    let regions = windows(width, height);
+    let all_satisfied = regions
+        .iter()
+        .all(|&window| inbound.find(window, regions.len()).is_some());
+    if !all_satisfied && !definitions_match() {
         return Err(at!(RestoreError::UnsupportedModel(
             "decoded router feature definitions changed",
         )));
     }
     prepared.prepare(crate::source::Needs {
-        pixels: Some(crate::source::DecodeMode::Plain),
+        pixels: (!all_satisfied).then_some(crate::source::DecodeMode::Plain),
         coefficients: true,
     })?;
     let probe = prepared.info();
-    let decoded = prepared.pixels(crate::source::DecodeMode::Plain)?;
-    let (w, h) = decoded.dimensions();
-    let rgb = decoded.data;
+    let decoded = if all_satisfied {
+        None
+    } else {
+        let dec = prepared.pixels(crate::source::DecodeMode::Plain)?;
+        if dec.dimensions() != (w, h) {
+            return Err(at!(RestoreError::UnsupportedPixels(
+                "router pixel dimensions do not match probe",
+            )));
+        }
+        Some(dec)
+    };
     let coefficients = prepared.coefficients_view()?;
     let plane = coefficients
         .first()
         .ok_or_else(|| at!(RestoreError::UnsupportedPixels("missing luma")))?;
-    let (width, height) = (w as usize, h as usize);
-    let stride = decoded.stride;
     let mut weakest: Option<Prediction> = None;
-    let regions = windows(width, height);
     for &window in &*regions {
         pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
-        let offer_slice: &[u8] = if window.x == 0
-            && window.y == 0
-            && window.width == width
-            && window.height == height
-            && stride == width * 3
-        {
-            let needed = width
-                .checked_mul(height)
-                .and_then(|n| n.checked_mul(3))
-                .ok_or_else(|| at!(RestoreError::UnsupportedPixels("router row size")))?;
-            if rgb.len() < needed {
-                return Err(at!(RestoreError::UnsupportedPixels(
-                    "router pixel geometry"
-                )));
-            }
-            &rgb[..needed]
-        } else {
-            crop_rgb_into(rgb, width, height, stride, window, &mut scratch.crop)?;
-            &scratch.crop
-        };
-        let offer = zenanalyze::offer_for_request(
-            offer_slice,
-            window.width as u32,
-            window.height as u32,
-            &crate::chooser::chooser_request(),
-        )
-        .map_err(|e| at!(RestoreError::Decode(format!("router features: {e:?}"))))?;
         let c = coefficient_window_with_scratch(
             plane.coeffs,
             plane.blocks_wide,
@@ -548,13 +560,58 @@ fn for_source_prepared_windows_with_scratch(
             c.gutted_block_frac,
             c.gutted_clustering,
         ]);
-        for (target, (name, _)) in numeric[13..].iter_mut().zip(definitions::PIXELS) {
-            *target = f64::from(
-                offer
-                    .get(name)
-                    .ok_or_else(|| at!(RestoreError::UnsupportedModel("missing router feature")))?
-                    .float(),
-            );
+        if let Some(reused) = inbound.find(window, regions.len()) {
+            for (target, want) in numeric[13..].iter_mut().zip(SMART_ROUTING_FEATURES) {
+                *target = f64::from(reused.get_qualified(want).ok_or_else(|| {
+                    at!(RestoreError::UnsupportedModel("missing router feature"))
+                })?);
+            }
+        } else {
+            let dec = decoded
+                .as_ref()
+                .ok_or_else(|| at!(RestoreError::UnsupportedPixels("missing decoded pixels")))?;
+            let rgb = dec.data;
+            let stride = dec.stride;
+            let offer_slice: &[u8] = if window.x == 0
+                && window.y == 0
+                && window.width == width
+                && window.height == height
+                && stride == width * 3
+            {
+                let needed = width
+                    .checked_mul(height)
+                    .and_then(|n| n.checked_mul(3))
+                    .ok_or_else(|| at!(RestoreError::UnsupportedPixels("router row size")))?;
+                if rgb.len() < needed {
+                    return Err(at!(RestoreError::UnsupportedPixels(
+                        "router pixel geometry"
+                    )));
+                }
+                &rgb[..needed]
+            } else {
+                crop_rgb_into(rgb, width, height, stride, window, &mut scratch.crop)?;
+                &scratch.crop
+            };
+            let offer = zenanalyze::offer_for_request(
+                offer_slice,
+                window.width as u32,
+                window.height as u32,
+                &crate::chooser::chooser_request(),
+            )
+            .map_err(|e| at!(RestoreError::Decode(format!("router features: {e:?}"))))?;
+            for (target, (name, _)) in numeric[13..].iter_mut().zip(definitions::PIXELS) {
+                *target = f64::from(
+                    offer
+                        .get(name)
+                        .ok_or_else(|| {
+                            at!(RestoreError::UnsupportedModel("missing router feature"))
+                        })?
+                        .float(),
+                );
+            }
+            scratch
+                .produced_offers
+                .push(crate::api::WindowOffer { window, offer });
         }
         numeric
             .iter_mut()

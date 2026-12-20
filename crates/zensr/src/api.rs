@@ -154,6 +154,202 @@ pub struct Report {
     pub clamped_fraction: Vec<f32>,
 }
 
+/// Native-resolution pixel window evaluated by [`Routing::Smart`].
+///
+/// Coordinates are 16-pixel MCU-aligned offsets into the decoded RGB8 frame,
+/// with `width <= 512` and `height <= 512` (never resampled).
+#[cfg(feature = "smart-jpeg-restoration")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AnalysisWindow {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Up to five native-resolution [`AnalysisWindow`]s evaluated by
+/// [`Routing::Smart`]. Window `0` is always the center window (equal to the
+/// whole image whenever `width <= 512 && height <= 512`).
+#[cfg(feature = "smart-jpeg-restoration")]
+#[derive(Clone, Copy, Debug)]
+pub struct AnalysisWindows {
+    buf: [AnalysisWindow; 5],
+    len: usize,
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl AnalysisWindows {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            buf: [AnalysisWindow {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            }; 5],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push_unique(&mut self, window: AnalysisWindow) {
+        if !self.buf[..self.len].contains(&window) && self.len < self.buf.len() {
+            self.buf[self.len] = window;
+            self.len += 1;
+        }
+    }
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl core::ops::Deref for AnalysisWindows {
+    type Target = [AnalysisWindow];
+    fn deref(&self) -> &[AnalysisWindow] {
+        &self.buf[..self.len]
+    }
+}
+
+/// Return the exact native-resolution windows that [`Routing::Smart`] evaluates
+/// for an image of size `width × height`.
+///
+/// Returns an empty list when `width.min(height) < 8` (smart routing falls back
+/// to [`Routing::Auto`] for sub-block images).
+#[cfg(feature = "smart-jpeg-restoration")]
+#[must_use]
+pub fn smart_routing_windows(width: usize, height: usize) -> AnalysisWindows {
+    crate::decoded_router::windows(width, height)
+}
+
+/// Version-pinned `zenanalyze-api` feature request naming the 24 decoded-pixel
+/// columns consumed by [`Routing::Smart`].
+///
+/// Pass this into `zenanalyze_api::Catalog::union` so an orchestrator can scan
+/// pixels once across multiple pipeline stages (restoration, content chooser,
+/// encoder selection) and supply the resulting offer via
+/// [`Request::analysis_offer`] or [`Request::analysis_offers`].
+#[cfg(feature = "smart-jpeg-restoration")]
+#[must_use]
+pub const fn smart_routing_request() -> zenanalyze_api::Request<'static> {
+    zenanalyze_api::Request::new(zenanalyze_api::Select::Features(
+        &crate::decoded_router::SMART_ROUTING_FEATURES,
+    ))
+}
+
+/// Borrowed view of a pre-computed `zenanalyze-api` offer — accepts either a
+/// zero-copy [`zenanalyze_api::Offer`] or a borrowed [`zenanalyze_api::OwnedOffer`].
+#[cfg(feature = "smart-jpeg-restoration")]
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum AnalysisOfferRef<'a> {
+    /// Borrowed feature slice from an orchestrator pass.
+    Borrowed(zenanalyze_api::Offer<'a>),
+    /// Reference to an owned offer produced by a prior pipeline stage.
+    Owned(&'a zenanalyze_api::OwnedOffer),
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl<'a> AnalysisOfferRef<'a> {
+    /// Zero-allocation exact version-pinned check against [`smart_routing_request`].
+    #[must_use]
+    pub fn satisfies_smart_routing(&self) -> bool {
+        match *self {
+            Self::Borrowed(offer) => offer.satisfies(&smart_routing_request()),
+            Self::Owned(owned) => {
+                let features = owned.features();
+                crate::decoded_router::SMART_ROUTING_FEATURES
+                    .iter()
+                    .all(|want| {
+                        features
+                            .iter()
+                            .any(|f| f.qualified_name() == want.qualified_name())
+                    })
+            }
+        }
+    }
+
+    pub(crate) fn get_qualified(&self, want: zenanalyze_api::NamedFeature<'_>) -> Option<f32> {
+        match *self {
+            Self::Borrowed(offer) => offer
+                .features()
+                .iter()
+                .find(|f| f.feature().qualified_name() == want.qualified_name())
+                .map(|f| f.float()),
+            Self::Owned(owned) => owned
+                .features()
+                .iter()
+                .find(|f| f.qualified_name() == want.qualified_name())
+                .map(|f| f.float()),
+        }
+    }
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl<'a> From<zenanalyze_api::Offer<'a>> for AnalysisOfferRef<'a> {
+    fn from(offer: zenanalyze_api::Offer<'a>) -> Self {
+        Self::Borrowed(offer)
+    }
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl<'a> From<&'a zenanalyze_api::OwnedOffer> for AnalysisOfferRef<'a> {
+    fn from(offer: &'a zenanalyze_api::OwnedOffer) -> Self {
+        Self::Owned(offer)
+    }
+}
+
+/// Caller-supplied `zenanalyze-api` analysis offer bound to a specific
+/// native-resolution [`AnalysisWindow`].
+#[cfg(feature = "smart-jpeg-restoration")]
+#[derive(Clone, Copy, Debug)]
+pub struct WindowOfferRef<'a> {
+    pub window: AnalysisWindow,
+    pub offer: AnalysisOfferRef<'a>,
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl<'a> WindowOfferRef<'a> {
+    #[must_use]
+    pub fn new(window: AnalysisWindow, offer: impl Into<AnalysisOfferRef<'a>>) -> Self {
+        Self {
+            window,
+            offer: offer.into(),
+        }
+    }
+}
+
+/// Owned `zenanalyze-api` analysis offer computed by `zensr` for one
+/// native-resolution [`AnalysisWindow`] during [`Routing::Smart`].
+///
+/// Computed over the **pre-restoration plain decoded RGB8 pixels** (identical
+/// to output pixels on [`Outcome::Unchanged`]; pre-repair decode on
+/// [`Outcome::Restored`]). Window `0` is always the center window (the whole
+/// image when `width <= 512 && height <= 512`), directly reusable with
+/// [`crate::chooser::classify_from_owned_offer`] and downstream
+/// `zenanalyze-api` consumers.
+#[cfg(feature = "smart-jpeg-restoration")]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct WindowOffer {
+    pub window: AnalysisWindow,
+    pub offer: zenanalyze_api::OwnedOffer,
+}
+
+#[cfg(feature = "smart-jpeg-restoration")]
+impl WindowOffer {
+    /// Borrow as a [`WindowOfferRef`] to feed into another consumer or request.
+    #[must_use]
+    pub fn as_ref(&self) -> WindowOfferRef<'_> {
+        WindowOfferRef {
+            window: self.window,
+            offer: AnalysisOfferRef::Owned(&self.offer),
+        }
+    }
+
+    /// Consume and return the underlying [`zenanalyze_api::OwnedOffer`].
+    #[must_use]
+    pub fn into_offer(self) -> zenanalyze_api::OwnedOffer {
+        self.offer
+    }
+}
+
 /// The result of a restoration request.
 ///
 /// `Unchanged` is a first-class outcome, not an error and not a flag: on
@@ -163,16 +359,22 @@ pub struct Report {
 pub enum Outcome {
     /// Policy determined restoration would not help, or could not be applied
     /// safely. `pixels` is the plain decode.
+    #[non_exhaustive]
     Unchanged {
         pixels: Pixels,
         why: SkipReason,
         report: Report,
+        #[cfg(feature = "smart-jpeg-restoration")]
+        analysis_offers: Vec<WindowOffer>,
     },
     /// Restoration applied.
+    #[non_exhaustive]
     Restored {
         pixels: Pixels,
         consistency: Consistency,
         report: Report,
+        #[cfg(feature = "smart-jpeg-restoration")]
+        analysis_offers: Vec<WindowOffer>,
     },
 }
 
@@ -207,6 +409,39 @@ impl Outcome {
     pub fn report(&self) -> &Report {
         match self {
             Outcome::Unchanged { report, .. } | Outcome::Restored { report, .. } => report,
+        }
+    }
+
+    /// Any `zenanalyze-api` [`WindowOffer`]s computed by `zensr` during
+    /// [`Routing::Smart`], retained for downstream pipeline consumers.
+    ///
+    /// Empty when smart routing did not run or when all windows were satisfied
+    /// by caller-supplied offers.
+    #[cfg(feature = "smart-jpeg-restoration")]
+    #[must_use]
+    pub fn analysis_offers(&self) -> &[WindowOffer] {
+        match self {
+            Outcome::Unchanged {
+                analysis_offers, ..
+            }
+            | Outcome::Restored {
+                analysis_offers, ..
+            } => analysis_offers,
+        }
+    }
+
+    /// Move out any `zenanalyze-api` [`WindowOffer`]s computed during
+    /// [`Routing::Smart`] without cloning.
+    #[cfg(feature = "smart-jpeg-restoration")]
+    #[must_use]
+    pub fn take_analysis_offers(&mut self) -> Vec<WindowOffer> {
+        match self {
+            Outcome::Unchanged {
+                analysis_offers, ..
+            }
+            | Outcome::Restored {
+                analysis_offers, ..
+            } => core::mem::take(analysis_offers),
         }
     }
 }
@@ -886,6 +1121,8 @@ impl Restorer {
             threads: 0,
             workspace: None,
             cancel: Cancel::Pulse(&NoPulse),
+            #[cfg(feature = "smart-jpeg-restoration")]
+            inbound_offers: crate::decoded_router::InboundOffers::None,
         }
     }
 }
@@ -986,16 +1223,22 @@ impl Default for RepairWorkspace {
 pub enum WorkspaceOutcome<'a> {
     /// Policy determined restoration would not help, or could not be applied
     /// safely. `pixels` is the plain decode.
+    #[non_exhaustive]
     Unchanged {
         pixels: PixelsRef<'a>,
         why: SkipReason,
         report: &'a Report,
+        #[cfg(feature = "smart-jpeg-restoration")]
+        analysis_offers: &'a [WindowOffer],
     },
     /// Restoration applied.
+    #[non_exhaustive]
     Restored {
         pixels: PixelsRef<'a>,
         consistency: Consistency,
         report: &'a Report,
+        #[cfg(feature = "smart-jpeg-restoration")]
+        analysis_offers: &'a [WindowOffer],
     },
 }
 
@@ -1019,6 +1262,21 @@ impl<'a> WorkspaceOutcome<'a> {
     pub fn report(&self) -> &'a Report {
         match self {
             Self::Unchanged { report, .. } | Self::Restored { report, .. } => report,
+        }
+    }
+
+    /// Borrow any `zenanalyze-api` [`WindowOffer`]s computed by `zensr` during
+    /// [`Routing::Smart`], stored inside the caller's [`RepairWorkspace`].
+    #[cfg(feature = "smart-jpeg-restoration")]
+    #[must_use]
+    pub fn analysis_offers(&self) -> &'a [WindowOffer] {
+        match self {
+            Self::Unchanged {
+                analysis_offers, ..
+            }
+            | Self::Restored {
+                analysis_offers, ..
+            } => analysis_offers,
         }
     }
 
@@ -1060,6 +1318,8 @@ pub struct Request<'a> {
     threads: usize,
     workspace: Option<&'a mut RepairWorkspace>,
     cancel: Cancel<'a>,
+    #[cfg(feature = "smart-jpeg-restoration")]
+    inbound_offers: crate::decoded_router::InboundOffers<'a>,
 }
 
 impl Default for Restorer {
@@ -1134,6 +1394,34 @@ impl<'a> Request<'a> {
         self
     }
 
+    /// Supply a pre-computed `zenanalyze-api` offer for single-window images
+    /// (`width <= 512 && height <= 512`) so [`Routing::Smart`] reuses it
+    /// without re-scanning pixels.
+    ///
+    /// Ignored for images larger than 512 px on either axis (preventing
+    /// whole-image/downscaled features from being misapplied to native 512×512
+    /// windows); use [`Request::analysis_offers`] with explicit
+    /// [`AnalysisWindow`] coordinates for larger images.
+    #[cfg(feature = "smart-jpeg-restoration")]
+    #[must_use]
+    pub fn analysis_offer(mut self, offer: impl Into<AnalysisOfferRef<'a>>) -> Self {
+        self.inbound_offers = crate::decoded_router::InboundOffers::Single(offer.into());
+        self
+    }
+
+    /// Supply pre-computed `zenanalyze-api` offers keyed by native
+    /// [`AnalysisWindow`] (see [`smart_routing_windows`] and
+    /// [`smart_routing_request`]). Any window whose offer satisfies
+    /// [`smart_routing_request`] is reused with zero `zenanalyze` work; missing
+    /// or version-drifted windows fall back to `zensr`'s own scan and are
+    /// returned in `Outcome::analysis_offers()`.
+    #[cfg(feature = "smart-jpeg-restoration")]
+    #[must_use]
+    pub fn analysis_offers(mut self, offers: &'a [WindowOfferRef<'a>]) -> Self {
+        self.inbound_offers = crate::decoded_router::InboundOffers::Windows(offers);
+        self
+    }
+
     /// Worker threads; 0 means choose automatically.
     #[must_use]
     pub fn threads(mut self, n: usize) -> Self {
@@ -1174,14 +1462,32 @@ impl<'a> Request<'a> {
         threads: usize,
         ws: &mut RepairWorkspace,
         cancel: Cancel<'_>,
+        #[cfg(feature = "smart-jpeg-restoration")]
+        inbound_offers: crate::decoded_router::InboundOffers<'_>,
     ) -> Result<OutcomeKind, At<RestoreError>> {
         match cancel {
-            Cancel::Pulse(pulse) => {
-                Self::execute_into_workspace(restorer, prepared, options, threads, ws, pulse)
-            }
+            Cancel::Pulse(pulse) => Self::execute_into_workspace(
+                restorer,
+                prepared,
+                options,
+                threads,
+                ws,
+                pulse,
+                #[cfg(feature = "smart-jpeg-restoration")]
+                inbound_offers,
+            ),
             Cancel::Stop(stop) => {
                 let pulse = StopOnly::borrowed(stop);
-                Self::execute_into_workspace(restorer, prepared, options, threads, ws, &pulse)
+                Self::execute_into_workspace(
+                    restorer,
+                    prepared,
+                    options,
+                    threads,
+                    ws,
+                    &pulse,
+                    #[cfg(feature = "smart-jpeg-restoration")]
+                    inbound_offers,
+                )
             }
         }
     }
@@ -1193,8 +1499,12 @@ impl<'a> Request<'a> {
         threads: usize,
         ws: &mut RepairWorkspace,
         pulse: &dyn Pulse,
+        #[cfg(feature = "smart-jpeg-restoration")]
+        inbound_offers: crate::decoded_router::InboundOffers<'_>,
     ) -> Result<OutcomeKind, At<RestoreError>> {
         pulse.check().map_err(|r| at!(RestoreError::Stopped(r)))?;
+        #[cfg(feature = "smart-jpeg-restoration")]
+        ws.router_scratch.produced_offers.clear();
         let Options {
             intent,
             provenance,
@@ -1325,6 +1635,7 @@ impl<'a> Request<'a> {
                 recorded,
                 prepared,
                 policy,
+                inbound_offers,
                 &mut ws.router_scratch,
                 pulse,
             )
@@ -1334,6 +1645,7 @@ impl<'a> Request<'a> {
                 predicted,
                 recorded,
                 prepared,
+                inbound_offers,
                 &mut ws.router_scratch,
                 pulse,
             )
@@ -1343,7 +1655,7 @@ impl<'a> Request<'a> {
                 None => (predicted, skip, learned),
             }
         } else {
-            let _ = recorded;
+            let _ = (recorded, inbound_offers);
             (predicted, skip, learned)
         };
         #[cfg(not(feature = "smart-jpeg-restoration"))]
@@ -1482,6 +1794,8 @@ impl<'a> Request<'a> {
             self.threads,
             ws,
             self.cancel,
+            #[cfg(feature = "smart-jpeg-restoration")]
+            self.inbound_offers,
         )
         .at()?;
         let total = ws.width * ws.height * 3;
@@ -1491,16 +1805,22 @@ impl<'a> Request<'a> {
             height: ws.height,
         };
         let report = &ws.api_report;
+        #[cfg(feature = "smart-jpeg-restoration")]
+        let analysis_offers: &[WindowOffer] = &ws.router_scratch.produced_offers;
         Ok(match kind {
             OutcomeKind::Unchanged(why) => WorkspaceOutcome::Unchanged {
                 pixels,
                 why,
                 report,
+                #[cfg(feature = "smart-jpeg-restoration")]
+                analysis_offers,
             },
             OutcomeKind::Restored(consistency) => WorkspaceOutcome::Restored {
                 pixels,
                 consistency,
                 report,
+                #[cfg(feature = "smart-jpeg-restoration")]
+                analysis_offers,
             },
         })
     }
@@ -1518,6 +1838,8 @@ impl<'a> Request<'a> {
             threads,
             workspace,
             cancel,
+            #[cfg(feature = "smart-jpeg-restoration")]
+            inbound_offers,
         } = self;
 
         let mut temp_ws;
@@ -1536,8 +1858,17 @@ impl<'a> Request<'a> {
             require_consistency,
             routing,
         };
-        let kind =
-            Self::execute_with_cancel(restorer, source, options, threads, ws, cancel).at()?;
+        let kind = Self::execute_with_cancel(
+            restorer,
+            source,
+            options,
+            threads,
+            ws,
+            cancel,
+            #[cfg(feature = "smart-jpeg-restoration")]
+            inbound_offers,
+        )
+        .at()?;
         let total = ws.width * ws.height * 3;
         let planes = if take_planes {
             ws.buf_a.truncate(total);
@@ -1551,16 +1882,22 @@ impl<'a> Request<'a> {
             height: ws.height,
         };
         let report = ws.api_report.clone();
+        #[cfg(feature = "smart-jpeg-restoration")]
+        let analysis_offers = core::mem::take(&mut ws.router_scratch.produced_offers);
         Ok(match kind {
             OutcomeKind::Unchanged(why) => Outcome::Unchanged {
                 pixels,
                 why,
                 report,
+                #[cfg(feature = "smart-jpeg-restoration")]
+                analysis_offers,
             },
             OutcomeKind::Restored(consistency) => Outcome::Restored {
                 pixels,
                 consistency,
                 report,
+                #[cfg(feature = "smart-jpeg-restoration")]
+                analysis_offers,
             },
         })
     }
