@@ -12,7 +12,7 @@ avx512 = ["archmage/avx512", "magetypes/avx512"]
 zensim = { git = "https://github.com/imazen/zensim", rev = "6060039d8c0ace71d47c722ea76233bb2d745a22", default-features = false, features = ["avx512"] }
 zenresize = "=0.3.1"
 zenpng = { version = "=0.1.4", default-features = false }
-zenjpeg = { git = "https://github.com/imazen/zenjpeg", rev = "d566cba713522689c4940da7d24caeb09b01d05c" }
+zenjpeg = "0.9.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.1"
@@ -24,9 +24,3 @@ magetypes = "0.9.33"
 rayon = "1.11.1"
 [profile.release]
 lto = "thin"
-[patch.crates-io]
-# zenjpeg d566cba7 (zensr-decoder-integration, 0.9.33 cohort) paired with zencodec
-# 61fb96f1 and zenpixels e5112d5f; dependency patches do not propagate.
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "61fb96f1c8c89d4c8d2210eed8679372d66f8aa7" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "61fb96f1c8c89d4c8d2210eed8679372d66f8aa7" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "e5112d5f0070aa7dda0d376bb867d3cdd1626410" }

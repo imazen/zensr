@@ -15,16 +15,5 @@ zensr-micro = { path = "../../../crates/zensr-micro" }
 # testable_dispatch lets ZENSR_EXACT_TIER force a tier process-wide.
 archmage = { version = "0.9.33", features = ["testable_dispatch"] }
 
-# Mirror the workspace root: zenanalyze 0.2.x is unpublished.
-[patch.crates-io]
-zenanalyze = { git = "https://github.com/imazen/zenanalyze", rev = "615a709a5257a7a1855bf5fedac039100053d335" }
-zenanalyze-api = { git = "https://github.com/imazen/zenanalyze", rev = "615a709a5257a7a1855bf5fedac039100053d335" }
-
-# The compatibility codec also requires the root zencodec/zenpixels patches.
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "61fb96f1c8c89d4c8d2210eed8679372d66f8aa7" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "61fb96f1c8c89d4c8d2210eed8679372d66f8aa7" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "e5112d5f0070aa7dda0d376bb867d3cdd1626410" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "e5112d5f0070aa7dda0d376bb867d3cdd1626410" }
-
 [profile.release]
 lto = "thin"

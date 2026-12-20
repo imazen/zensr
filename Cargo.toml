@@ -20,23 +20,3 @@ inherits = "release"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-
-# zenanalyze 0.2.x and the zenanalyze-api additions this graph needs
-# (FeatureProvider, Select::Names) are on `main` but not yet on crates.io. ONE
-# patch at the workspace root rewrites every registry edge — including
-# zenanalyze's own internal `{ version, path }` dep on the contract — so the
-# whole graph resolves a single zenanalyze and a single zenanalyze-api. Never
-# re-pin these as per-manifest git revs: Cargo unifies by source, so a rev pin is
-# its own source and consumers on different revs get incompatible `Offer` types.
-# Drop both entries once zenanalyze 0.2.x / zenanalyze-api 0.1.1 publish.
-[patch.crates-io]
-# Pin pre-defs-v2 zenanalyze (after e6c72f9 + a10e558 for archmage/magetypes 0.9.33,
-# before b542886 bumped FEATURE_DEFS_VERSION 1 -> 2 on chroma_luma_covariance).
-zenanalyze = { git = "https://github.com/imazen/zenanalyze", rev = "615a709a5257a7a1855bf5fedac039100053d335" }
-zenanalyze-api = { git = "https://github.com/imazen/zenanalyze", rev = "615a709a5257a7a1855bf5fedac039100053d335" }
-# zenjpeg d566cba7 (PR #261 / zensr-decoder-integration) paired with zencodec 61fb96f1
-# and zenpixels e5112d5f (f23ac753 + archmage/magetypes upper-bound removal, pre-df9a8eb).
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "61fb96f1c8c89d4c8d2210eed8679372d66f8aa7" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "61fb96f1c8c89d4c8d2210eed8679372d66f8aa7" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "e5112d5f0070aa7dda0d376bb867d3cdd1626410" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "e5112d5f0070aa7dda0d376bb867d3cdd1626410" }

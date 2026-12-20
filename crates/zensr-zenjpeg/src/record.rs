@@ -1,4 +1,4 @@
-//! Authoritative encode parameters from zenjpeg's APP10 `ZENJ` record
+//! Authoritative encode parameters from zenjpeg's APP15 `ZENJ` record
 //! (zenjpeg#189 / PR #253), folded into the probe the policies consume.
 //!
 //! Everything downstream of `probe()` — deblock policy, projection slack, the
@@ -49,7 +49,10 @@ pub(crate) fn aq_off_gain_delta_with(
     if e.flags.has(zenjpeg::detect::record::EncodeFlags::AQ)
         || !matches!(
             e.table_source,
-            TableSource::Jpegli | TableSource::JpegliSharedChroma
+            TableSource::Jpegli
+                | TableSource::JpegliSharedChroma
+                | TableSource::Zen
+                | TableSource::ZenSharedChroma
         )
         || !matches!(probe.quality.scale, QualityScale::ButteraugliDistance)
     {
