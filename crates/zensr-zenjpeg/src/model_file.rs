@@ -84,7 +84,7 @@ impl ModelBundle {
                 29 * nf + nc * (9 * nf * nf + 2 * nf) + 27 * nf * scale * scale + 3 * scale * scale
             }
             1 => return Err("unsupported Compact channel geometry".into()),
-            2 if nf == 48 && nc == 6 && scale != 1 => {
+            2 if (4..=64).contains(&nf) && nc == 6 && scale != 1 => {
                 28 * nf
                     + 19 * (9 * nf * nf + nf)
                     + 4 * nf * nf
@@ -92,7 +92,7 @@ impl ModelBundle {
                     + 27 * nf * scale * scale
                     + 3 * scale * scale
             }
-            2 => return Err("Span48 requires nf=48, nc=6 and scale=2 or 4".into()),
+            2 => return Err("Span requires 4..=64 channels, nc=6 and scale=2 or 4".into()),
             _ => return Err("unknown model architecture".into()),
         };
         if count.checked_mul(word) != Some(weights_len) {
@@ -115,7 +115,7 @@ impl ModelBundle {
         let mut model = if arch == 1 {
             AdoptedModel::load_compact(&raw, nf, nc, scale)?
         } else {
-            AdoptedModel::load_span48(&raw, scale)?
+            AdoptedModel::load_span(&raw, nf, scale)?
         };
         if space == 1 {
             model.set_space(ModelSpace::Ycbcr);

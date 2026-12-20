@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zensr.txt 212 lines (supported surface) | zensr.features.txt 381 added (features: avx512,fast-jpeg-restoration,jpeg-restoration-core,model-loader,smart-jpeg-restoration,strict-fma,upscale-core) | zensr.internal.txt 73 lines (94 hidden + 8 excluded-feature)
+# files: zensr.txt 212 lines (supported surface) | zensr.features.txt 437 added (features: avx512,fast-jpeg-restoration,jpeg-restoration-core,model-loader,precise-portable,smart-jpeg-restoration,upscale-core,upscale-x4) | zensr.internal.txt 73 lines (94 hidden + 8 excluded-feature)
 
 ## summary
 #

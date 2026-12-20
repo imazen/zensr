@@ -79,6 +79,12 @@ pub use tiled::{HALO, spanf_x4_tiled, spanf_x4_tiled_with_pulse};
 pub(crate) const FAST_JPEG_WEIGHTS_F16: &[u8] =
     include_bytes!("../../weights/dejpeg_rt24i_canon4_f16.raw");
 
+/// Embedded default ×4 RGB super-resolution weights (currently DSCF26,
+/// `Span(fc = 26)`, 261,656 bytes f16; MIT-licensed `Yaozzz666/DSCF-SR`
+/// `team23_DSCF`, see `THIRD_PARTY_LICENSES.md`).
+#[cfg(feature = "upscale-x4")]
+pub(crate) const UPSCALE_X4_WEIGHTS_F16: &[u8] = include_bytes!("../../weights/dscf26_x4_f16.raw");
+
 /// IEEE 754 binary16 → f32 (safe, handles subnormals/inf/nan).
 #[inline]
 pub fn f16_to_f32(bits: u16) -> f32 {

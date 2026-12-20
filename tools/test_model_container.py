@@ -59,7 +59,14 @@ class ContainerTests(unittest.TestCase):
             (path / "meta.json").write_text(json.dumps(meta))
             (path / "weights.raw").write_bytes(bytes(count*4))
             info = m.inspect_bytes(m.pack(path, "manual", "quality"))
-            self.assertEqual((info["architecture"], info["scale"]), ("span48", 2))
+            self.assertEqual((info["architecture"], info["nf"], info["scale"]), ("span", 48, 2))
+            meta.update(arch="span", nf=26, nc=6, scale=4, f16_goldens=True)
+            count26 = 28*26 + 19*(9*26*26+26) + 4*26*26+26 + 27*26*16+3*16
+            self.assertEqual(count26, 130828)
+            (path / "meta.json").write_text(json.dumps(meta))
+            (path / "weights_f16.raw").write_bytes(bytes(count26*2))
+            info = m.inspect_bytes(m.pack(path, "manual", "realtime"))
+            self.assertEqual((info["architecture"], info["nf"], info["scale"], info["encoding"]), ("span", 26, 4, "f16"))
 
     def test_metadata_is_part_of_calibration_identity(self):
         data = m.pack(MODEL, "canon4", "realtime")

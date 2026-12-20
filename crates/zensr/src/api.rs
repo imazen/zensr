@@ -1380,6 +1380,12 @@ impl Restorer {
         }
     }
 
+    #[cfg(feature = "upscale-core")]
+    pub(crate) fn is_tier_uncalibrated(&self, budget: Option<Budget>) -> bool {
+        self.tier(budget.unwrap_or(self.default_budget))
+            .is_some_and(|t| t.uncalibrated)
+    }
+
     /// The default [`Budget`] tier selected when [`Options::budget`] is not set.
     #[must_use]
     pub const fn default_budget(&self) -> Budget {

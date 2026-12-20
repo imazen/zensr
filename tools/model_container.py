@@ -302,7 +302,7 @@ def assemble(metadata, policy, weights):
 
 def pack(directory, policy, budget):
     meta = json.loads((directory / "meta.json").read_text())
-    arch = {"compact": 1, "span48": 2}[meta["arch"]]
+    arch = {"compact": 1, "span": 2, "span48": 2}[meta["arch"]]
     encoding = 1 if meta.get("f16_goldens", False) else 2
     filename = "weights_f16.raw" if encoding == 1 else "weights.raw"
     weight_path = directory / filename
@@ -319,11 +319,11 @@ def pack(directory, policy, budget):
         if len(weights) != count * (2 if encoding == 1 else 4):
             raise ValueError("weight size does not match Compact geometry")
     else:
-        if (nf, nc) != (48, 6) or scale == 1:
-            raise ValueError("Span48 requires nf=48, nc=6 and scale=2 or 4")
+        if not 4 <= nf <= 64 or nc != 6 or scale not in (2, 4):
+            raise ValueError("Span requires 4 <= nf <= 64, nc=6 and scale=2 or 4")
         count = 28*nf + 19*(9*nf*nf+nf) + 4*nf*nf+nf + 27*nf*scale*scale+3*scale*scale
         if len(weights) != count * (2 if encoding == 1 else 4):
-            raise ValueError("weight size does not match Span48 geometry")
+            raise ValueError("weight size does not match Span geometry")
     if any(not math.isfinite(v[0]) for v in struct.iter_unpack("<e" if encoding == 1 else "<f", weights)):
         raise ValueError("non-finite model weights")
     mode = {"manual": 0, "canon4": 1, "canon4-coefficients": 2}[policy]
@@ -353,7 +353,7 @@ def inspect_bytes(data):
                 xxh3_128=xxh3_128_hex(data), weights_bytes=w,
                 weights_xxh3_128=xxh3_128_hex(data[HEADER+m+p:]),
                 policy_bytes=p, policy={0: "manual", 1: "decoded-router", 2: "coefficients"}[mode],
-                architecture={1: "compact", 2: "span48"}[arch], nf=nf, nc=nc, scale=scale,
+                architecture={1: "compact", 2: "span"}[arch], nf=nf, nc=nc, scale=scale,
                 space={0: "rgb", 1: "ycbcr"}[space],
                 budget={0: "realtime", 1: "quality"}[budget], encoding={1: "f16", 2: "f32"}[encoding])
 

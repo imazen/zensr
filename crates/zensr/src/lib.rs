@@ -15,8 +15,13 @@
 //! - `model-loader`: adds `ModelBundle` for `.zensr` v2 containers verified
 //!   with XXH3-128 (`zenhash`).
 //! - `upscale-core`: unified ×2/×4 super-resolution (`Upscaler`,
-//!   `UpscaleRequest`, `UpscaleWorkspace`) over `Compact` ×2/×4, `Span48`,
-//!   and `SPANF`.
+//!   `UpscaleRequest`, `UpscaleWorkspace`) over `Compact` ×2/×4, `Span` ×2/×4,
+//!   and `SPANF` ×4. When combined with `jpeg-restoration-core`, also adds
+//!   JPEG repair-first super-resolution (`Upscaler::upscale_jpeg`,
+//!   `JpegUpscaleRequest`, `JpegUpscaleOutcome`, `JpegUpscaleWorkspace`).
+//! - `upscale-x4`: embeds the default ×4 RGB super-resolution weights
+//!   (currently 256 KiB f16 `DSCF26`, MIT — see `THIRD_PARTY_LICENSES.md`) and
+//!   adds `Upscaler::x4`.
 //!
 //! # Public dependencies
 //! `zensr` exposes types from `zenpixels`, `how-far` (`enough`), `whereat`,
@@ -108,6 +113,8 @@ pub use crate::source::{
     CODING_RGB8, CODING_RGBF32, CoefficientsView, EncoderFamily, JpegDctBlocks, QualityScale,
     Subsampling,
 };
+#[cfg(all(feature = "upscale-core", feature = "jpeg-restoration-core"))]
+pub use crate::upscale::{JpegUpscaleOutcome, JpegUpscaleRequest, JpegUpscaleWorkspace};
 #[cfg(feature = "upscale-core")]
 pub use crate::upscale::{UpscaleRequest, UpscaleWorkspace, Upscaler};
 
