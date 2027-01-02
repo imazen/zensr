@@ -584,6 +584,7 @@ macro_rules! define_kernels {
                 }
             }
 
+            #[cfg(test)]
             #[inline(always)]
             #[allow(clippy::too_many_arguments)]
             pub(crate) fn conv3x3<T: Backend>(
@@ -715,169 +716,6 @@ macro_rules! define_kernels {
                     }
                 }
             }
-
-            /// Winograd F(2x2,3x3) middle-layer conv (zero pad, planar, bias).
-            ///
-            /// One canonical computation per output pixel, whatever the buffer
-            /// size, tiling or tier:
-            ///
-            /// - The 2x2 output tiles sit on a grid fixed in IMAGE coordinates
-            ///   (tile corners at odd image x and y). `ox`/`oy` give the image
-            ///   parity of this buffer's column 0 / row 0, so a tile of a tiled
-            ///   run covers the same pixels, at the same in-tile positions, as in
-            ///   a whole-image run. (An F(2x2,3x3) output's formula depends on
-            ///   its position in the tile, and its bits on the whole 4x4 input
-            #[cfg(feature = "upscale-core")]
-            #[inline(always)]
-            #[allow(clippy::too_many_arguments)]
-            pub(crate) fn spab<T: Backend>(
-                token: T,
-                inp: &[f32],
-                convs: &[(&[f32], &[f32]); 3],
-                cin: usize,
-                out: &mut [f32],
-                tmp: &mut [f32],
-                h: usize,
-                wd: usize,
-                cs: usize,
-            ) {
-                let span = (FC - 1) * cs + h * wd;
-                conv3x3(token, inp, cin, convs[0].0, convs[0].1, out, FC, h, wd, cs);
-                silu(token, &mut out[..span]);
-                conv3x3(
-                    token,
-                    &out[..span],
-                    FC,
-                    convs[1].0,
-                    convs[1].1,
-                    tmp,
-                    FC,
-                    h,
-                    wd,
-                    cs,
-                );
-                silu(token, &mut tmp[..span]);
-                conv3x3(
-                    token,
-                    &tmp[..span],
-                    FC,
-                    convs[2].0,
-                    convs[2].1,
-                    out,
-                    FC,
-                    h,
-                    wd,
-                    cs,
-                );
-                if cin == FC {
-                    tmp[..span].copy_from_slice(&out[..span]);
-                    gate(token, &tmp[..span], &inp[..span], &mut out[..span]);
-                }
-            }
-
-            /// Whole SPANF forward into `out` ([3, 4h, 4w]) using caller scratch.
-            #[cfg(feature = "upscale-core")]
-            #[inline(always)]
-            pub(crate) fn forward<T: Backend>(
-                token: T,
-                input: &[f32],
-                h: usize,
-                wd: usize,
-                w: &SpanfWeights,
-                pk: &SpanfModel,
-                sc: &mut Scratch,
-                out: &mut [f32],
-            ) {
-                let plane = h * wd;
-                let cs = sc.cs;
-                debug_assert!(sc.h == h && sc.w == wd, "scratch shape mismatch");
-                for c in 0..3 {
-                    sc.inp3[c * cs..c * cs + plane]
-                        .copy_from_slice(&input[c * plane..(c + 1) * plane]);
-                }
-                let span3 = 2 * cs + plane;
-                let span_fc = (FC - 1) * cs + plane;
-                let span_near = (NEAR_CH - 1) * cs + plane;
-                conv_near(
-                    token,
-                    &sc.inp3[..span3],
-                    w.conv_near,
-                    &mut sc.near,
-                    h,
-                    wd,
-                    cs,
-                );
-                super::super::nan_debug("near", &sc.near);
-
-                spab(
-                    token,
-                    &sc.inp3[..span3],
-                    &[
-                        (&pk.packed_blocks[0][0], w.blocks[0][0].1),
-                        (&pk.packed_blocks[0][1], w.blocks[0][1].1),
-                        (&pk.packed_blocks[0][2], w.blocks[0][2].1),
-                    ],
-                    3,
-                    &mut sc.b1,
-                    &mut sc.tmp,
-                    h,
-                    wd,
-                    cs,
-                );
-                super::super::nan_debug("b1", &sc.b1);
-
-                sc.b_out[..span_fc].copy_from_slice(&sc.b1[..span_fc]);
-                for bi in 1..5 {
-                    spab(
-                        token,
-                        &sc.b_out,
-                        &[
-                            (&pk.packed_blocks[bi][0], w.blocks[bi][0].1),
-                            (&pk.packed_blocks[bi][1], w.blocks[bi][1].1),
-                            (&pk.packed_blocks[bi][2], w.blocks[bi][2].1),
-                        ],
-                        FC,
-                        &mut sc.cur,
-                        &mut sc.tmp,
-                        h,
-                        wd,
-                        cs,
-                    );
-                    core::mem::swap(&mut sc.b_out, &mut sc.cur);
-                    super::super::nan_debug("block", &sc.b_out);
-                }
-
-                conv1x1_multi(
-                    token,
-                    &[
-                        (&sc.near[..span_near], NEAR_CH),
-                        (&sc.b_out[..span_fc], FC),
-                        (&sc.b1[..span_fc], FC),
-                    ],
-                    &pk.packed_cat,
-                    w.conv_cat_b,
-                    &mut sc.catd,
-                    FC,
-                    CAT_CH,
-                    plane,
-                    cs,
-                );
-                super::super::nan_debug("catd", &sc.catd);
-                conv3x3(
-                    token,
-                    &sc.catd,
-                    FC,
-                    &pk.packed_conv2,
-                    w.conv2_b,
-                    &mut sc.pre,
-                    NEAR_CH,
-                    h,
-                    wd,
-                    cs,
-                );
-                super::super::nan_debug("pre", &sc.pre);
-                super::super::spanf::pixel_shuffle4_strided(&sc.pre, cs, out, h, wd);
-            }
         }
     };
 }
@@ -897,6 +735,7 @@ mod sealed {
         #[cfg(feature = "upscale-core")]
         fn silu(self, data: &mut [f32]);
         fn prelu(self, data: &mut [f32], slopes: &[f32], channels: usize, plane: usize, cs: usize);
+        #[cfg(test)]
         #[allow(clippy::too_many_arguments)]
         fn conv3x3(
             self,
@@ -912,6 +751,17 @@ mod sealed {
         );
         #[cfg(feature = "upscale-core")]
         fn gate(self, a: &[f32], skip: &[f32], out: &mut [f32]);
+        #[cfg(feature = "upscale-core")]
+        #[allow(clippy::too_many_arguments)]
+        fn conv_near(
+            self,
+            inp: &[f32],
+            wts: &[f32],
+            out: &mut [f32],
+            h: usize,
+            wd: usize,
+            cs: usize,
+        );
         #[cfg(feature = "upscale-core")]
         #[allow(clippy::too_many_arguments)]
         fn conv1x1_multi(
@@ -939,18 +789,6 @@ mod sealed {
             cs: usize,
             pin_buf: &mut Vec<f32>,
         );
-        #[cfg(feature = "upscale-core")]
-        #[allow(clippy::too_many_arguments)]
-        fn forward(
-            self,
-            input: &[f32],
-            h: usize,
-            wd: usize,
-            w: &SpanfWeights,
-            pk: &SpanfModel,
-            sc: &mut Scratch,
-            out: &mut [f32],
-        );
     }
 
     macro_rules! impl_spanf_tier {
@@ -973,6 +811,7 @@ mod sealed {
                 ) {
                     $mod::prelu(self, data, slopes, channels, plane, cs);
                 }
+                #[cfg(test)]
                 #[inline(always)]
                 fn conv3x3(
                     self,
@@ -992,6 +831,19 @@ mod sealed {
                 #[inline(always)]
                 fn gate(self, a: &[f32], skip: &[f32], out: &mut [f32]) {
                     $mod::gate(self, a, skip, out);
+                }
+                #[cfg(feature = "upscale-core")]
+                #[inline(always)]
+                fn conv_near(
+                    self,
+                    inp: &[f32],
+                    wts: &[f32],
+                    out: &mut [f32],
+                    h: usize,
+                    wd: usize,
+                    cs: usize,
+                ) {
+                    $mod::conv_near(self, inp, wts, out, h, wd, cs);
                 }
                 #[cfg(feature = "upscale-core")]
                 #[inline(always)]
@@ -1026,20 +878,6 @@ mod sealed {
                         self, inp, cin, packed, bias, out, cout, h, wd, cs, pin_buf,
                     );
                 }
-                #[cfg(feature = "upscale-core")]
-                #[inline(always)]
-                fn forward(
-                    self,
-                    input: &[f32],
-                    h: usize,
-                    wd: usize,
-                    w: &SpanfWeights,
-                    pk: &SpanfModel,
-                    sc: &mut Scratch,
-                    out: &mut [f32],
-                ) {
-                    $mod::forward(self, input, h, wd, w, pk, sc, out);
-                }
             }
         };
     }
@@ -1058,12 +896,179 @@ mod sealed {
         X64V4xToken,
         #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     );
+
+    /// Dyn-compatible per-tier layer caller so whole-network SPANF `forward`
+    /// compiles once and shares the single outlined `#[attune(..., inline(never))]`
+    /// layer kernels instead of macro-pasting `conv3x3` 7x per tier.
+    #[cfg(feature = "upscale-core")]
+    pub(crate) trait SpanfForwardOps {
+        #[allow(clippy::too_many_arguments)]
+        fn conv_near(
+            &self,
+            inp: &[f32],
+            wts: &[f32],
+            out: &mut [f32],
+            h: usize,
+            wd: usize,
+            cs: usize,
+        );
+        #[allow(clippy::too_many_arguments)]
+        fn conv3x3_with_scratch(
+            &self,
+            inp: &[f32],
+            cin: usize,
+            packed: &[f32],
+            bias: &[f32],
+            out: &mut [f32],
+            cout: usize,
+            h: usize,
+            wd: usize,
+            cs: usize,
+            pin_buf: &mut Vec<f32>,
+        );
+        fn silu(&self, data: &mut [f32]);
+        fn gate(&self, a: &[f32], skip: &[f32], out: &mut [f32]);
+        #[allow(clippy::too_many_arguments)]
+        fn conv1x1_multi(
+            &self,
+            srcs: &[(&[f32], usize)],
+            wts: &[f32],
+            bias: &[f32],
+            out: &mut [f32],
+            cout: usize,
+            cin_total: usize,
+            plane: usize,
+            cs: usize,
+        );
+    }
+
+    #[cfg(feature = "upscale-core")]
+    macro_rules! impl_forward_ops {
+        (
+            $tok:ty,
+            $conv_near:ident,
+            $conv3x3:ident,
+            $silu:ident,
+            $gate:ident,
+            $conv1x1:ident
+            $(, #[cfg($meta:meta)])?
+        ) => {
+            $(#[cfg($meta)])?
+            impl SpanfForwardOps for $tok {
+                fn conv_near(
+                    &self,
+                    inp: &[f32],
+                    wts: &[f32],
+                    out: &mut [f32],
+                    h: usize,
+                    wd: usize,
+                    cs: usize,
+                ) {
+                    $conv_near(*self, inp, wts, out, h, wd, cs);
+                }
+                fn conv3x3_with_scratch(
+                    &self,
+                    inp: &[f32],
+                    cin: usize,
+                    packed: &[f32],
+                    bias: &[f32],
+                    out: &mut [f32],
+                    cout: usize,
+                    h: usize,
+                    wd: usize,
+                    cs: usize,
+                    pin_buf: &mut Vec<f32>,
+                ) {
+                    $conv3x3(*self, inp, cin, packed, bias, out, cout, h, wd, cs, pin_buf);
+                }
+                fn silu(&self, data: &mut [f32]) {
+                    $silu(*self, data);
+                }
+                fn gate(&self, a: &[f32], skip: &[f32], out: &mut [f32]) {
+                    $gate(*self, a, skip, out);
+                }
+                fn conv1x1_multi(
+                    &self,
+                    srcs: &[(&[f32], usize)],
+                    wts: &[f32],
+                    bias: &[f32],
+                    out: &mut [f32],
+                    cout: usize,
+                    cin_total: usize,
+                    plane: usize,
+                    cs: usize,
+                ) {
+                    $conv1x1(*self, srcs, wts, bias, out, cout, cin_total, plane, cs);
+                }
+            }
+        };
+    }
+
+    #[cfg(feature = "upscale-core")]
+    impl_forward_ops!(
+        ScalarToken,
+        conv_near_lay_scalar_t,
+        conv3x3_scratch_lay_scalar_t,
+        silu_only_impl_scalar_t,
+        gate_lay_scalar_t,
+        conv1x1_gen_lay_scalar_t
+    );
+    #[cfg(feature = "upscale-core")]
+    impl_forward_ops!(
+        X64V3Token,
+        conv_near_lay_v3_t,
+        conv3x3_scratch_lay_v3_t,
+        silu_only_impl_v3_t,
+        gate_lay_v3_t,
+        conv1x1_gen_lay_v3_t,
+        #[cfg(target_arch = "x86_64")]
+    );
+    #[cfg(feature = "upscale-core")]
+    impl_forward_ops!(
+        NeonToken,
+        conv_near_lay_neon_t,
+        conv3x3_scratch_lay_neon_t,
+        silu_only_impl_neon_t,
+        gate_lay_neon_t,
+        conv1x1_gen_lay_neon_t,
+        #[cfg(target_arch = "aarch64")]
+    );
+    #[cfg(feature = "upscale-core")]
+    impl_forward_ops!(
+        Wasm128Token,
+        conv_near_lay_wasm128_t,
+        conv3x3_scratch_lay_wasm128_t,
+        silu_only_impl_wasm128_t,
+        gate_lay_wasm128_t,
+        conv1x1_gen_lay_wasm128_t,
+        #[cfg(target_arch = "wasm32")]
+    );
+    #[cfg(feature = "upscale-core")]
+    impl_forward_ops!(
+        X64V4Token,
+        conv_near_lay_v4_t,
+        conv3x3_scratch_lay_v4_t,
+        silu_only_impl_v4_t,
+        gate_lay_v4_t,
+        conv1x1_gen_lay_v4_t,
+        #[cfg(all(target_arch = "x86_64", feature = "__tier_v4"))]
+    );
+    #[cfg(feature = "upscale-core")]
+    impl_forward_ops!(
+        X64V4xToken,
+        conv_near_lay_v4x_t,
+        conv3x3_scratch_lay_v4x_t,
+        silu_only_impl_v4x_t,
+        gate_lay_v4x_t,
+        conv1x1_gen_lay_v4x_t,
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    );
 }
 
 // --- kernel-level dispatch shims for parity tests -------------------------
 
 #[cfg(feature = "upscale-core")]
-#[attune(_*_t, +v4x(cfg(avx512)))]
+#[attune(_*_t, inline(never), +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 fn silu_only_impl(token: Token, data: &mut [f32]) {
     <Token as sealed::SpanfTier>::silu(token, data);
 }
@@ -1072,11 +1077,18 @@ fn silu_only_impl(token: Token, data: &mut [f32]) {
 pub fn silu_dispatch(data: &mut [f32]) {
     attuned!(
         silu_only_impl(data),
-        [v4x_t(cfg(avx512)), v3_t, neon_t, wasm128_t, scalar_t]
+        [
+            v4x_t(cfg(avx512)),
+            v4_t(cfg(__tier_v4)),
+            v3_t,
+            neon_t,
+            wasm128_t,
+            scalar_t
+        ]
     );
 }
 
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
+#[attune(_*_t, inline(never), +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 fn prelu_lay(
     token: Token,
     data: &mut [f32],
@@ -1110,7 +1122,7 @@ pub(crate) fn prelu_dispatch(
 // --- packed-weight kernel families for adopted graphs ----------------------
 
 #[cfg(test)]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
+#[attune(_*_t, inline(never), +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn conv3x3_lay(
     token: Token,
@@ -1128,13 +1140,28 @@ fn conv3x3_lay(
 }
 
 #[cfg(feature = "upscale-core")]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
+#[attune(_*_t, inline(never), +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 fn gate_lay(token: Token, a: &[f32], skip: &[f32], out: &mut [f32]) {
     <Token as sealed::SpanfTier>::gate(token, a, skip, out);
 }
 
 #[cfg(feature = "upscale-core")]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
+#[attune(_*_t, inline(never), +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
+#[allow(clippy::too_many_arguments)]
+fn conv_near_lay(
+    token: Token,
+    inp: &[f32],
+    wts: &[f32],
+    out: &mut [f32],
+    h: usize,
+    wd: usize,
+    cs: usize,
+) {
+    <Token as sealed::SpanfTier>::conv_near(token, inp, wts, out, h, wd, cs);
+}
+
+#[cfg(feature = "upscale-core")]
+#[attune(_*_t, inline(never), +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn conv1x1_gen_lay(
     token: Token,
@@ -1152,7 +1179,7 @@ fn conv1x1_gen_lay(
     );
 }
 
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
+#[attune(_*_t, inline(never), +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
 fn conv3x3_scratch_lay(
     token: Token,
@@ -1202,7 +1229,14 @@ pub(crate) fn conv3x3_packed_dispatch_with_scratch(
 pub(crate) fn silu_all_dispatch(data: &mut [f32]) {
     attuned!(
         silu_only_impl(data),
-        [v4x_t(cfg(avx512)), v3_t, neon_t, wasm128_t, scalar_t]
+        [
+            v4x_t(cfg(avx512)),
+            v4_t(cfg(__tier_v4)),
+            v3_t,
+            neon_t,
+            wasm128_t,
+            scalar_t
+        ]
     );
 }
 
@@ -1246,22 +1280,6 @@ pub(crate) fn conv1x1_gen_dispatch(
     );
 }
 
-#[attune(_*_t, +v4x(cfg(avx512)))]
-#[allow(clippy::too_many_arguments)]
-fn conv3x3_only_impl(
-    token: Token,
-    inp: &[f32],
-    cin: usize,
-    wts: &[f32],
-    bias: &[f32],
-    out: &mut [f32],
-    cout: usize,
-    h: usize,
-    wd: usize,
-) {
-    let packed = super::pack_conv3x3(wts, cin, cout);
-    <Token as sealed::SpanfTier>::conv3x3(token, inp, cin, &packed, bias, out, cout, h, wd, h * wd);
-}
 /// conv3x3 through full dispatch (test/bisect entry; takes RAW layout weights).
 #[allow(clippy::too_many_arguments)]
 pub fn conv3x3_dispatch(
@@ -1274,18 +1292,78 @@ pub fn conv3x3_dispatch(
     h: usize,
     wd: usize,
 ) {
-    attuned!(
-        conv3x3_only_impl(inp, cin, wts, bias, out, cout, h, wd),
-        [v4x_t(cfg(avx512)), v3_t, neon_t, wasm128_t, scalar_t]
+    let packed = super::pack_conv3x3(wts, cin, cout);
+    let mut pin_buf = Vec::new();
+    conv3x3_packed_dispatch_with_scratch(
+        inp,
+        cin,
+        &packed,
+        bias,
+        out,
+        cout,
+        h,
+        wd,
+        h * wd,
+        &mut pin_buf,
     );
 }
 
-// k4 (`f32x4`) on neon/wasm128/scalar; k8 (`f32x8`) on v3; k16 (`f32x16`) on v4/v4x.
 #[cfg(feature = "upscale-core")]
-#[attune(_*_t, +v4x(cfg(avx512)), +v4(cfg(__tier_v4)))]
 #[allow(clippy::too_many_arguments)]
-fn spanf_forward_impl(
-    token: Token,
+fn run_spanf_spab(
+    ops: &dyn sealed::SpanfForwardOps,
+    inp: &[f32],
+    convs: &[(&[f32], &[f32]); 3],
+    cin: usize,
+    out: &mut [f32],
+    tmp: &mut [f32],
+    h: usize,
+    wd: usize,
+    cs: usize,
+    pin_buf: &mut Vec<f32>,
+) {
+    let span = (FC - 1) * cs + h * wd;
+    ops.conv3x3_with_scratch(
+        inp, cin, convs[0].0, convs[0].1, out, FC, h, wd, cs, pin_buf,
+    );
+    ops.silu(&mut out[..span]);
+    ops.conv3x3_with_scratch(
+        &out[..span],
+        FC,
+        convs[1].0,
+        convs[1].1,
+        tmp,
+        FC,
+        h,
+        wd,
+        cs,
+        pin_buf,
+    );
+    ops.silu(&mut tmp[..span]);
+    ops.conv3x3_with_scratch(
+        &tmp[..span],
+        FC,
+        convs[2].0,
+        convs[2].1,
+        out,
+        FC,
+        h,
+        wd,
+        cs,
+        pin_buf,
+    );
+    if cin == FC {
+        tmp[..span].copy_from_slice(&out[..span]);
+        ops.gate(&tmp[..span], &inp[..span], &mut out[..span]);
+    }
+}
+
+/// Whole SPANF forward into `out` ([3, 4h, 4w]) using caller scratch and a
+/// single tier-erased layer table so `forward` and `spab` compile once.
+#[cfg(feature = "upscale-core")]
+#[allow(clippy::too_many_arguments)]
+fn run_spanf_forward(
+    ops: &dyn sealed::SpanfForwardOps,
     input: &[f32],
     h: usize,
     wd: usize,
@@ -1294,7 +1372,88 @@ fn spanf_forward_impl(
     sc: &mut Scratch,
     out: &mut [f32],
 ) {
-    <Token as sealed::SpanfTier>::forward(token, input, h, wd, w, pk, sc, out);
+    let plane = h * wd;
+    let cs = sc.cs;
+    debug_assert!(sc.h == h && sc.w == wd, "scratch shape mismatch");
+    for c in 0..3 {
+        sc.inp3[c * cs..c * cs + plane].copy_from_slice(&input[c * plane..(c + 1) * plane]);
+    }
+    let span3 = 2 * cs + plane;
+    let span_fc = (FC - 1) * cs + plane;
+    let span_near = (NEAR_CH - 1) * cs + plane;
+    let mut pin_buf = Vec::new();
+    ops.conv_near(&sc.inp3[..span3], w.conv_near, &mut sc.near, h, wd, cs);
+    super::nan_debug("near", &sc.near);
+
+    run_spanf_spab(
+        ops,
+        &sc.inp3[..span3],
+        &[
+            (&pk.packed_blocks[0][0], w.blocks[0][0].1),
+            (&pk.packed_blocks[0][1], w.blocks[0][1].1),
+            (&pk.packed_blocks[0][2], w.blocks[0][2].1),
+        ],
+        3,
+        &mut sc.b1,
+        &mut sc.tmp,
+        h,
+        wd,
+        cs,
+        &mut pin_buf,
+    );
+    super::nan_debug("b1", &sc.b1);
+
+    sc.b_out[..span_fc].copy_from_slice(&sc.b1[..span_fc]);
+    for bi in 1..5 {
+        run_spanf_spab(
+            ops,
+            &sc.b_out,
+            &[
+                (&pk.packed_blocks[bi][0], w.blocks[bi][0].1),
+                (&pk.packed_blocks[bi][1], w.blocks[bi][1].1),
+                (&pk.packed_blocks[bi][2], w.blocks[bi][2].1),
+            ],
+            FC,
+            &mut sc.cur,
+            &mut sc.tmp,
+            h,
+            wd,
+            cs,
+            &mut pin_buf,
+        );
+        core::mem::swap(&mut sc.b_out, &mut sc.cur);
+        super::nan_debug("block", &sc.b_out);
+    }
+
+    ops.conv1x1_multi(
+        &[
+            (&sc.near[..span_near], NEAR_CH),
+            (&sc.b_out[..span_fc], FC),
+            (&sc.b1[..span_fc], FC),
+        ],
+        &pk.packed_cat,
+        w.conv_cat_b,
+        &mut sc.catd,
+        FC,
+        CAT_CH,
+        plane,
+        cs,
+    );
+    super::nan_debug("catd", &sc.catd);
+    ops.conv3x3_with_scratch(
+        &sc.catd,
+        FC,
+        &pk.packed_conv2,
+        w.conv2_b,
+        &mut sc.pre,
+        NEAR_CH,
+        h,
+        wd,
+        cs,
+        &mut pin_buf,
+    );
+    super::nan_debug("pre", &sc.pre);
+    super::spanf::pixel_shuffle4_strided(&sc.pre, cs, out, h, wd);
 }
 
 /// Dispatching whole-forward on caller-provided model + scratch (tiling entry).
@@ -1307,18 +1466,34 @@ pub(crate) fn forward_dispatch(
     sc: &mut Scratch,
     out: &mut [f32],
 ) {
+    use archmage::SimdToken as _;
     let w = model.weights();
-    attuned!(
-        spanf_forward_impl(input, h, wd, &w, model, sc, out),
-        [
-            v4x_t(cfg(avx512)),
-            v4_t(cfg(__tier_v4)),
-            v3_t,
-            neon_t,
-            wasm128_t,
-            scalar_t
-        ]
-    );
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    if let Some(token) = X64V4xToken::summon() {
+        run_spanf_forward(&token, input, h, wd, &w, model, sc, out);
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", feature = "__tier_v4"))]
+    if let Some(token) = X64V4Token::summon() {
+        run_spanf_forward(&token, input, h, wd, &w, model, sc, out);
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(token) = X64V3Token::summon() {
+        run_spanf_forward(&token, input, h, wd, &w, model, sc, out);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(token) = NeonToken::summon() {
+        run_spanf_forward(&token, input, h, wd, &w, model, sc, out);
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(token) = Wasm128Token::summon() {
+        run_spanf_forward(&token, input, h, wd, &w, model, sc, out);
+        return;
+    }
+    run_spanf_forward(&ScalarToken, input, h, wd, &w, model, sc, out);
 }
 
 /// SIMD SPANF x4 forward with runtime dispatch. Convenience path: builds a
@@ -1360,7 +1535,7 @@ pub fn spanf_x4_simd_force_v4x(
     let token = X64V4xToken::summon()?;
     let (model, mut sc, mut out) = force_setup(w, h, wd);
     let wv = model.weights();
-    spanf_forward_impl_v4x_t(token, input, h, wd, &wv, &model, &mut sc, &mut out);
+    run_spanf_forward(&token, input, h, wd, &wv, &model, &mut sc, &mut out);
     Some(out)
 }
 
@@ -1379,7 +1554,7 @@ pub fn spanf_x4_simd_force_v4(
     let token = X64V4Token::summon()?;
     let (model, mut sc, mut out) = force_setup(w, h, wd);
     let wv = model.weights();
-    spanf_forward_impl_v4_t(token, input, h, wd, &wv, &model, &mut sc, &mut out);
+    run_spanf_forward(&token, input, h, wd, &wv, &model, &mut sc, &mut out);
     Some(out)
 }
 
@@ -1390,12 +1565,14 @@ pub fn spanf_x4_simd_force_v3(
     wd: usize,
     w: &SpanfWeights,
 ) -> Option<Vec<f32>> {
+    use archmage::SimdToken as _;
     let (model, mut sc, mut out) = force_setup(w, h, wd);
     let wv = model.weights();
-    attuned!(
-        spanf_forward_impl(input, h, wd, &wv, &model, &mut sc, &mut out),
-        [v3_t, scalar_t]
-    );
+    if let Some(token) = X64V3Token::summon() {
+        run_spanf_forward(&token, input, h, wd, &wv, &model, &mut sc, &mut out);
+    } else {
+        run_spanf_forward(&ScalarToken, input, h, wd, &wv, &model, &mut sc, &mut out);
+    }
     Some(out)
 }
 
